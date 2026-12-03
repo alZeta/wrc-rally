@@ -3,13 +3,17 @@
  * Pure Vanilla ES module using Bosch/WRC dark telemetry styling.
  */
 
-import { STAGES, CARS, ENGINES, UPGRADE_PARTS, PART_CATEGORIES, DIVISIONS, SIMPLE_UPGRADES } from '../game/career.js';
+import { STAGES, CARS, ENGINES, UPGRADE_PARTS, PART_CATEGORIES, DIVISIONS, SIMPLE_UPGRADES, hasStageGhost } from '../game/career.js';
 
 const SURFACE_BADGE = {
   'GRUS': 'color:var(--amber);background:rgba(250,204,21,.15);border-color:rgba(250,204,21,.45);',
   'SNÖ & IS': 'color:var(--cyan);background:rgba(0,212,255,.15);border-color:rgba(0,212,255,.45);',
   'ASFALT': 'color:#cbd5e1;background:rgba(148,163,184,.18);border-color:rgba(148,163,184,.45);',
   'BERG-GRUS': 'color:var(--orange);background:rgba(255,90,31,.16);border-color:rgba(255,90,31,.48);',
+  'LERA & SAVANN': 'color:#fb923c;background:rgba(234,88,12,.18);border-color:rgba(234,88,12,.48);',
+  'VÅT ASFALT': 'color:#60a5fa;background:rgba(59,130,246,.18);border-color:rgba(59,130,246,.48);',
+  'KANJON-GRUS': 'color:#f59e0b;background:rgba(245,158,11,.16);border-color:rgba(245,158,11,.46);',
+  'KUST-GRUS': 'color:#34d399;background:rgba(16,185,129,.16);border-color:rgba(16,185,129,.45);',
 };
 const MEDAL_META = {
   gold: { icon: '🥇 GULD', color: 'var(--amber)' },
@@ -55,6 +59,10 @@ function ensureStyles() {
 .c-standings{width:100%;border-collapse:collapse;font-family:var(--mono);font-size:11px;text-align:left;background:var(--panel-2);border-radius:6px;overflow:hidden}
 .c-standings th,.c-standings td{padding:5px 8px;border-bottom:1px solid rgba(255,255,255,.06)}.c-standings th{color:var(--muted);font-size:10px;text-transform:uppercase}
 .c-standings tr.me{background:rgba(255,90,31,.18);color:#fff;font-weight:800}
+.c-promo-bar{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,.08)}
+.c-promo-lbl{font-family:var(--mono);font-size:11px;font-weight:700;color:var(--amber)}
+.c-promo-input{background:var(--panel-2);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:5px 9px;font-family:var(--mono);font-size:11px;min-width:225px;outline:none}
+.c-promo-input:focus{border-color:var(--cyan)}
 @media (max-width:960px){.c-grid-3{grid-template-columns:1fr}}
 @media (max-width:860px){.c-grid-2{grid-template-columns:1fr}}`;
   document.head.appendChild(st);
@@ -162,11 +170,11 @@ export class CareerUI {
           </div>
           <p class="c-desc" style="margin:6px 0;">${div.desc}</p>
           <div class="c-sub" style="margin-top:4px;">Sträckor: <b style="color:var(--text)">${stageNames}</b></div>
-          <div class="c-sub">Cup-bonus (Topp 3): <b style="color:var(--green)">${fmtEur(div.cupPrize)}</b> · AI-tempo: <b>${Math.round(div.aiPace * 100)}%</b></div>
+          <div class="c-sub">Cup-bonus (Topp 3): <b style="color:var(--green)">${fmtEur(div.cupPrize)}</b> · Referenstempo: <b>${Math.round(div.aiPace * 100)}%</b></div>
           ${!unlocked ? `<div class="c-sub" style="color:var(--amber);margin-top:4px;">${div.unlockReqDesc}</div>` : ''}
         </div>
         <div class="c-foot">
-          <span class="c-sub">8 förare · FIA-poäng</span>
+          <span class="c-sub">Tidskörning &amp; 👻 PB-Spöke</span>
           <button class="c-btn-go" data-start-cup="${div.id}" ${unlocked ? '' : 'disabled style="opacity:.45;cursor:not-allowed;"'}>${btnLabel}</button>
         </div>
       </article>`;
@@ -174,20 +182,24 @@ export class CareerUI {
 
     const cards = STAGES.map((st) => {
       const rec = this.career.records[st.id];
+      const ghostSaved = hasStageGhost(st.id);
       const recText = rec && Number.isFinite(rec.bestTime)
         ? `${MEDAL_META[rec.medal || 'none'].icon} · <b style="color:var(--cyan)">${fmtTime(rec.bestTime)}</b>`
-        : '<span style="color:var(--muted)">Ej körd än</span>';
+        : '<span style="color:var(--muted)">Ej körd än (inget spöke)</span>';
       return `<article class="c-card ${st.id === this.career.selectedStageId ? 'selected' : ''}"><div>
-          <div class="c-hdr"><div><div class="c-sub">${st.country} · Svårighet: <b>${st.difficulty}</b></div><div class="c-title">${st.name}</div></div>
-            <span class="badge" style="${SURFACE_BADGE[st.surfaceLabel] || ''}">${st.surfaceLabel}</span></div>
+          <div class="c-hdr"><div><div class="c-sub">${st.country} · ~12 km (~10 min) · Svårighet: <b>${st.difficulty}</b></div><div class="c-title">${st.name}</div></div>
+            <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;">
+              <span class="badge" style="${SURFACE_BADGE[st.surfaceLabel] || ''}">${st.surfaceLabel}</span>
+              ${ghostSaved ? '<span class="badge b-info">👻 SPÖKE AKTIVT</span>' : ''}
+            </div></div>
           <p class="c-desc" style="margin:6px 0 8px;">${st.description}</p>
           <div class="c-medals"><span>🥇 ${fmtTime(st.medals.gold)}</span><span>🥈 ${fmtTime(st.medals.silver)}</span><span>🥉 ${fmtTime(st.medals.bronze)}</span></div>
         </div><div class="c-foot"><div class="c-sub"><div>Rekord: ${recText}</div>
             <div>Prispengar: <b style="color:var(--green)">${fmtEur(st.prizes.gold)}</b> (Guld) / ${fmtEur(st.prizes.finish)}</div></div>
-          <button class="c-btn-go" data-start-stage="${st.id}">▶ KÖR FRITT LOPP</button></div></article>`;
+          <button class="c-btn-go" data-start-stage="${st.id}">▶ KÖR STRÄCKA</button></div></article>`;
     }).join('');
 
-    root.innerHTML = `${banner}<div class="c-cat-hdr">🏆 DIVISIONSMÄSTERSKAP (CUPER MOT 7 AI-FÖRARE)</div><section class="c-grid-3">${divCards}</section><div class="c-cat-hdr">🏁 FRITT RALLY — ENSKILDA STRÄCKOR</div><section class="c-grid-2">${cards}</section>`;
+    root.innerHTML = `${banner}<div class="c-cat-hdr">🏆 DIVISIONSMÄSTERSKAP (TIDSKÖRNING &amp; PB-SPÖKE)</div><section class="c-grid-3">${divCards}</section><div class="c-cat-hdr">🌍 8 VÄRLDSSTRÄCKOR (~12 KM / ~10 MIN PER BANA)</div><section class="c-grid-2">${cards}</section>`;
     root.querySelector('#rally-open-garage')?.addEventListener('click', () => { this.audio?.playUiClick?.(); this._navigate('view-garage'); });
     root.querySelectorAll('[data-start-cup]').forEach((btn) => {
       btn.addEventListener('click', () => this.startOrResumeDivisionCup(btn.dataset.startCup));
@@ -209,6 +221,17 @@ export class CareerUI {
         <button class="c-btn-shop ${btnCls}" data-buy-kind="${kind}" data-buy-id="${id}" ${equipped || (!owned && !canAfford) ? 'disabled' : ''}>${btnLabel}</button></div></article>`;
   }
 
+  _syncSimulationAndDyno() {
+    const applied = this.career.applyToSimulation(this.ecu, this.chassis);
+    this.world3d?.applyCarLivery?.(applied.car.livery);
+    this.world3d?.applyCarStyle?.(applied.car.bodyStyle || 'rally1');
+    if (this.dyno) {
+      if (this.dyno.el?.octaneSelect) this.dyno.el.octaneSelect.value = String(this.ecu.octane);
+      this.dyno.runSweep?.();
+      this.dyno._renderEcuTab?.();
+    }
+  }
+
   _handleShopAction(kind, id) {
     const res = kind === 'upgrade' ? this.career.buySimpleUpgrade(id)
       : kind === 'car' ? this.career.buyOrEquipCar(id)
@@ -216,13 +239,7 @@ export class CareerUI {
     if (!res?.ok) { this.audio?.playUiClick?.(); this._flashToast(res?.msg || 'Kunde inte genomföra köp', false); return this.renderGarage(); }
 
     this.audio?.playUiConfirm?.();
-    const applied = this.career.applyToSimulation(this.ecu, this.chassis);
-    this.world3d?.applyCarLivery?.(applied.car.livery);
-    if (this.dyno) {
-      if (this.dyno.el?.octaneSelect) this.dyno.el.octaneSelect.value = String(this.ecu.octane);
-      this.dyno.runSweep?.();
-      this.dyno._renderEcuTab?.();
-    }
+    this._syncSimulationAndDyno();
     this._flashToast(res.msg, true);
     this.refreshAll();
   }
@@ -238,6 +255,11 @@ export class CareerUI {
           <span>Effekt: <b style="color:var(--orange)">${Math.round(b.power.peakHp)} hk</b> @ ${b.power.peakHpRpm} rpm</span>
           <span>Vrid: <b style="color:var(--cyan)">${Math.round(b.power.peakTq)} Nm</b></span><span>Vikt: <b>${Math.round(b.mass)} kg</b></span>
           <span>Restriktor: <b>${b.effRestMm.toFixed(1)} mm</b></span><span>Oktan: <b>${b.octane} RON</b></span><span>ALS: <b>${b.alsLabel}</b></span>
+        </div>
+        <div class="c-promo-bar">
+          <span class="c-promo-lbl">🎁 Bonus- / Fuskkod</span>
+          <input id="garage-code-input" class="c-promo-input" type="text" placeholder="T.ex. GROUPB, HEYWOOD, FULLGARAGE..." autocomplete="off" />
+          <button id="garage-code-btn" class="btn btn-cyan" type="button">Lös in</button>
         </div></div><div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">${toast}<button id="garage-open-dyno" class="btn btn-primary">Testa i Dyno &amp; ECU</button><button id="garage-reset-career" class="btn" title="Börja om från Division 3 &amp; Clubman Rally5">↺ Ny Karriär</button></div></section>
       <div class="ecu-tabs" style="margin-bottom:12px;">
         <button class="tab-btn ${this.activeShopTab === 'upgrades' ? 'active' : ''}" data-shop-tab="upgrades">⚡ Snabbuppgraderingar</button>
@@ -270,11 +292,12 @@ export class CareerUI {
       })).join('')}</section>`;
     } else if (this.activeShopTab === 'engines') {
       body = `<section class="c-grid-auto">${ENGINES.map((e) => {
-        const cc = Math.round(Math.PI * 0.25 * e.spec.bore * e.spec.bore * e.spec.stroke * 4 * 1e6);
+        const cyl = e.spec.cylinders ?? 4;
+        const cc = Math.round(Math.PI * 0.25 * e.spec.bore * e.spec.bore * e.spec.stroke * cyl * 1e6);
         return this._renderShopCard({
-          kind: 'engine', id: e.id, title: e.name, desc: e.desc, price: e.price,
+          kind: 'engine', id: e.id, title: e.name, badge: `${cyl}-cyl Heywood 0D`, desc: e.desc, price: e.price,
           owned: this.career.ownedEngines.includes(e.id), equipped: this.career.equippedEngine === e.id,
-          specs: `<span>Volym <b>${cc} cc</b></span><span>r_c <b>${e.spec.rc}</b></span><span>Restriktor <b>${Math.round(e.spec.restrictorDiameter * 1000)} mm</b></span><span>Varvstopp <b>${e.spec.revLimitRpm}</b></span>`,
+          specs: `<span>Volym <b>${cc} cc (${cyl}-cyl)</b></span><span>r_c <b>${e.spec.rc}</b></span><span>Restriktor <b>${Math.round(e.spec.restrictorDiameter * 1000)} mm</b></span><span>Varvstopp <b>${e.spec.revLimitRpm}</b></span>`,
         });
       }).join('')}</section>`;
     } else {
@@ -287,14 +310,33 @@ export class CareerUI {
     }
 
     root.innerHTML = header + body;
+    const submitPromoCode = () => {
+      const val = root.querySelector('#garage-code-input')?.value ?? '';
+      const res = this.career.redeemCode(val);
+      if (res?.ok) {
+        this.audio?.playVictoryFanfare?.();
+        this._syncSimulationAndDyno();
+        this._flashToast(res.msg, true);
+        this.refreshAll();
+      } else {
+        this.audio?.playUiClick?.();
+        this._flashToast(res?.msg || 'Kunde inte lösa in kod', false);
+        this.renderGarage();
+      }
+    };
+    root.querySelector('#garage-code-btn')?.addEventListener('click', submitPromoCode);
+    root.querySelector('#garage-code-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        submitPromoCode();
+      }
+    });
     root.querySelector('#garage-open-dyno')?.addEventListener('click', () => { this.audio?.playUiClick?.(); this._navigate('view-dyno'); });
     root.querySelector('#garage-reset-career')?.addEventListener('click', () => {
       this.audio?.playUiClick?.();
       this.career.resetDefaults();
       this.career.save();
-      const applied = this.career.applyToSimulation(this.ecu, this.chassis);
-      this.world3d?.applyCarLivery?.(applied.car.livery);
-      if (this.dyno) { this.dyno.runSweep?.(); this.dyno._renderEcuTab?.(); }
+      this._syncSimulationAndDyno();
       this._flashToast('Karriär återställd till Division 3 & 1.4L Rally5!', true);
       this.refreshAll();
     });
@@ -321,29 +363,30 @@ export class CareerUI {
     const isCupRun = this.inCupMode && this.career.activeCup && !this.career.activeCup.finished;
     let res, cupRes = null;
     if (isCupRun) {
-      cupRes = this.career.recordCupRaceResult(stageId, finishData.timeSec ?? 0, finishData.position, rivalTimes);
+      cupRes = this.career.recordCupRaceResult(stageId, finishData.timeSec ?? 0, undefined, []);
       res = cupRes.stageRes;
       if (cupRes.raceRank <= 3 || cupRes.cupFinished) this.audio?.playVictoryFanfare?.();
     } else {
       res = this.career.awardStageFinish(stageId, finishData.timeSec ?? 0, splits);
-      if ((finishData.position ?? 9) <= 3 || res.medal === 'gold') this.audio?.playVictoryFanfare?.();
+      if (res.isNewBest || res.medal === 'gold') this.audio?.playVictoryFanfare?.();
     }
 
     const medal = MEDAL_META[res.medal] || MEDAL_META.none;
-    const rankNum = cupRes ? cupRes.raceRank : (finishData.position ?? 1);
-    const totalRacers = finishData.totalRacers ?? 8;
     const totalPrize = res.prize + (cupRes?.podiumBonus ?? 0) + (cupRes?.cupPrizeAwarded ?? 0);
     const unlockedDiv = cupRes?.unlockedNewDivision ? this.career.getDivision(cupRes.unlockedNewDivision) : null;
+    const ghostBadge = finishData.ghostSaved
+      ? '<span class="badge b-info" style="font-size:12px;padding:4px 9px;">👻 NYTT PB-SPÖKE SPARAT!</span>'
+      : '';
 
     const cupTableHtml = cupRes ? `
       <div style="text-align:left;">
         <div class="c-sub" style="margin-bottom:4px;color:var(--cyan);font-weight:800;">
-          ${this.career.getDivision(this.career.activeCup.divId).name} · ${cupRes.cupFinished ? 'SLUTSTÄLLNING' : `EFTER LOPP ${this.career.activeCup.roundIdx}/${this.career.activeCup.totalRounds}`}
+          ${this.career.getDivision(this.career.activeCup.divId).name} · ${cupRes.cupFinished ? 'SLUTSTÄLLNING (TIDSTABELL)' : `EFTER STRÄCKA ${this.career.activeCup.roundIdx}/${this.career.activeCup.totalRounds}`}
         </div>
         <table class="c-standings">
-          <thead><tr><th>#</th><th>Förare</th><th>Lopp</th><th>Poäng</th></tr></thead>
-          <tbody>${cupRes.standingsTable.slice(0, 6).map((row) => `
-            <tr class="${row.isPlayer ? 'me' : ''}"><td>${row.standing}</td><td>${row.name}</td><td>P${row.lastRank}</td><td>${row.points} p</td></tr>`).join('')}
+          <thead><tr><th>#</th><th>Förare (Tidstabell)</th><th>Etapp</th><th>Poäng</th></tr></thead>
+          <tbody>${cupRes.standingsTable.slice(0, 5).map((row) => `
+            <tr class="${row.isPlayer ? 'me' : ''}"><td>${row.standing}</td><td>${row.name}</td><td>#${row.lastRank}</td><td>${row.points} p</td></tr>`).join('')}
           </tbody>
         </table>
       </div>` : '';
@@ -353,20 +396,20 @@ export class CareerUI {
       : (cupRes?.cupFinished ? `<div class="badge b-info" style="font-size:12px;padding:5px 10px;">🏆 CUP AVSLUTAD — SLUTPLATS #${cupRes.cupStanding} (${cupRes.cupPrizeAwarded > 0 ? `+${fmtEur(cupRes.cupPrizeAwarded)}` : 'Kör igen för topp 3!'})</div>` : '');
 
     const primaryNextBtn = (cupRes && !cupRes.cupFinished && cupRes.nextStageId)
-      ? `<button id="fin-cup-next" class="c-btn-go">▶ NÄSTA CUP-LOPP (${this.career.activeCup.roundIdx + 1}/${this.career.activeCup.totalRounds})</button>`
-      : `<button id="fin-retry" class="c-btn-go">↻ KÖR IGEN</button><button id="fin-next" class="btn btn-primary" title="${nextStage.name}">▶ NÄSTA BANA</button>`;
+      ? `<button id="fin-cup-next" class="c-btn-go">▶ NÄSTA STRÄCKA (${this.career.activeCup.roundIdx + 1}/${this.career.activeCup.totalRounds})</button>`
+      : `<button id="fin-retry" class="c-btn-go">↻ KÖR MOT DITT SPÖKE</button><button id="fin-next" class="btn btn-primary" title="${nextStage.name}">▶ NÄSTA VÄRLDSBANA</button>`;
 
     this.refreshAll();
     modal.innerHTML = `<div class="c-modal-card">
         <div class="c-sub">${stage.country} · ${cupRes ? 'DIVISIONS-CUP' : 'MÅLGÅNG'}</div><div class="c-title" style="font-size:18px;">${stage.name}</div>
         <div style="display:flex;justify-content:center;align-items:baseline;gap:14px;flex-wrap:wrap;">
           <span style="font-family:var(--mono);font-size:32px;font-weight:900;color:var(--cyan);">${fmtTime(res.timeSec)}</span>
-          <span style="font-family:var(--mono);font-size:24px;font-weight:900;color:${rankNum <= 3 ? 'var(--amber)' : 'var(--text)'};">P${rankNum}/${totalRacers}</span>
         </div>
         <div style="display:flex;justify-content:center;gap:8px;align-items:center;flex-wrap:wrap;">
           <span class="badge" style="font-size:12px;padding:4px 10px;color:${medal.color};border-color:${medal.color};background:var(--panel-2);">${medal.icon}</span>
           ${cupRes ? `<span class="badge b-warn" style="font-size:12px;padding:4px 9px;">+${cupRes.pointsEarned} POÄNG</span>` : ''}
           ${res.isNewBest ? '<span class="badge b-ok" style="font-size:12px;padding:4px 9px;">NYTT REKORD!</span>' : ''}
+          ${ghostBadge}
         </div>
         ${unlockBanner}
         <div class="c-sub" style="display:flex;justify-content:center;gap:14px;">

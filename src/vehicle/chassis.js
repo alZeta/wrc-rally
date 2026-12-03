@@ -82,6 +82,32 @@ export const SURFACES = Object.freeze({
     rollRes: 0.035,
     loadSens: 0.10,
   },
+  mud: {
+    name: 'mud',
+    muPeak: 0.78,
+    muSlide: 0.68,
+    latGripMult: 1.13, // Kenyan red-earth savanna mud & deep gravel ruts
+    kappaPeak: 0.21,
+    alphaPeak: 0.25,
+    B: 5.4,
+    C: 1.32,
+    E: -0.52,
+    rollRes: 0.042,
+    loadSens: 0.11,
+  },
+  wet_tarmac: {
+    name: 'wet_tarmac',
+    muPeak: 1.14,
+    muSlide: 0.96,
+    latGripMult: 1.11, // Damp mountain touge asphalt: sharp bite, progressive wet breakaway
+    kappaPeak: 0.11,
+    alphaPeak: 0.15,
+    B: 9.4,
+    C: 1.50,
+    E: -0.08,
+    rollRes: 0.018,
+    loadSens: 0.14,
+  },
 });
 
 // Pacejka-style combined-slip tire force [Fx, Fy] in wheel frame
@@ -170,6 +196,7 @@ export class RallyChassis {
     this._lastImpactVz = 0;
     this.landingImpact = 0;
     this._autoRevHold = 0;
+    this.chassisDamage = 0; // 0..1 accumulated hard-impact chassis/alignment wear (repaired in Service Park)
 
     // Drivetrain state (gearIndex: 0=R, 1=N, 2=1st .. 6=5th)
     this.gearIndex = 2; // Start in 1st gear ready on stage
@@ -193,6 +220,7 @@ export class RallyChassis {
 
   repair() {
     this.engine.repair();
+    this.chassisDamage = 0;
   }
 
   get gearName() {
@@ -259,7 +287,8 @@ export class RallyChassis {
         }
       }
     } else if (this.autoShift) {
-      const upshiftRpm = Math.min(7450, (this.ecu.revLimiter.softCutRpm ?? 7800) - 320);
+      const engineRedline = this.ecu.spec?.engine?.redlineRpm ?? 7800;
+      const upshiftRpm = Math.min(engineRedline - 150, (this.ecu.revLimiter.softCutRpm ?? 7800) - 200);
       if (this.gearIndex >= 2) {
         if (this.rpm > upshiftRpm && this.gearIndex < 6 && throttleIn > 0.3) this.shiftUp();
         else if (this.rpm < 3100 && this.gearIndex > 2) this.shiftDown();
@@ -284,10 +313,18 @@ export class RallyChassis {
       }
     }
 
-    // Effective engine throttle (cut during upshift, smooth idle controller near idle)
+    // Effective engine throttle (cut during upshift, exact rev-matched blip on downshift, smooth idle controller)
     const isUpshiftCut = shifting && this.pendingGear !== null && this.pendingGear > this.gearIndex;
     const isDownshiftBlip = shifting && this.pendingGear !== null && this.pendingGear < this.gearIndex;
-    let effThrottle = isUpshiftCut ? 0 : (isDownshiftBlip ? Math.max(throttleIn, 0.35) : throttleIn);
+    let blipThrottle = 0.35;
+    if (isDownshiftBlip && this.pendingGear >= 2) {
+      const nextRatio = Math.abs(GEARBOX.ratios[this.pendingGear] * this.spec.finalDrive);
+      const wheelAvg = 0.25 * (this.wheelOmega[0] + this.wheelOmega[1] + this.wheelOmega[2] + this.wheelOmega[3]);
+      const targetRpm = (Math.abs(wheelAvg) * nextRatio * 60) / (2 * Math.PI);
+      const rpmDeficit = Math.max(0, targetRpm - this.rpm);
+      blipThrottle = clamp(0.18 + rpmDeficit / 2400, 0.20, 0.72);
+    }
+    let effThrottle = isUpshiftCut ? 0 : (isDownshiftBlip ? Math.max(throttleIn, blipThrottle) : throttleIn);
     if (effThrottle < 0.03 && this.rpm < ENGINE.idleRpm + 50 && !this.ecu.als.enabled) {
       effThrottle = clamp((ENGINE.idleRpm + 30 - this.rpm) / 2200, 0, 0.055);
     }
@@ -298,13 +335,14 @@ export class RallyChassis {
     this.lastEngine = eng;
 
     // Speed-sensitive steering lock + TRUE pneumatic-trail caster self-alignment (+slipRad!)
-    // Strong self-centering stabilizes corner exits so slides catch naturally without snap spinouts.
-    const maxSteerAtSpeed = VEHICLE_SPEC.maxSteerRad / (1 + 0.025 * airSpeedMs);
-    const slipRad = airSpeedMs > 2.5 ? Math.atan2(this.vy, Math.abs(this.vx) + 1.5) : 0;
-    const casterGain = surf.name === 'tarmac' ? 0.28 : 0.42;
-    const casterAssist = clamp(slipRad * casterGain * (1 - 0.45 * Math.abs(steerIn)), -0.26, 0.26);
+    // Enhanced countersteer feel: naturally catches 10-25 deg rally drifts while sharpening crisp apex turn-in.
+    const maxSteerAtSpeed = VEHICLE_SPEC.maxSteerRad / (1 + 0.023 * airSpeedMs);
+    const slipRad = airSpeedMs > 2.2 ? Math.atan2(this.vy, Math.abs(this.vx) + 1.4) : 0;
+    const isAsphalt = surf.name === 'tarmac' || surf.name === 'wet_tarmac';
+    const casterGain = isAsphalt ? 0.30 : 0.46;
+    const casterAssist = clamp(slipRad * casterGain * (1 - 0.42 * Math.abs(steerIn)), -0.28, 0.28);
     const steerTarget = clamp(steerIn * maxSteerAtSpeed + casterAssist, -VEHICLE_SPEC.maxSteerRad, VEHICLE_SPEC.maxSteerRad);
-    const rackSpeed = Math.abs(steerIn) > 0.05 ? 14 : 20;
+    const rackSpeed = Math.abs(steerIn) > 0.05 ? 15.5 : 22.0;
     this.wheelSteer += (steerTarget - this.wheelSteer) * clamp(safeDt * rackSpeed, 0, 1);
 
     // Sub-step chassis + wheel + differential ODEs (8 substeps = 480 Hz + tire relaxation for rock-solid stability)
@@ -321,29 +359,35 @@ export class RallyChassis {
     const inGear = Math.abs(totalRatio) > 0.01 && !shifting && !launchHold;
 
     for (let s = 0; s < subSteps; s++) {
-      // 1. Vertical ground contact & stable crest-jump detection (NEVER launches on off-road verge steps!)
+      // 1. Vertical ground contact & true WRC coilover droop (NEVER phantom-hops on fast undulations!)
+      // Real rally suspension droops ~16 cm to keep all 4 tires planted over fast hills & station seams;
+      // ballistic airborne state triggers ONLY on genuine steep jump crests where clearance > 0.16 m!
       const groundH = ground?.height ?? 0;
       const isOffRoad = Boolean(ground?.offRoad);
       const yBallistic = this.y + this.vz * h - 0.5 * g * h * h;
+      const droopThreshold = this.airborne ? 0.03 : 0.16;
 
-      if (!isOffRoad && yBallistic > groundH + 0.035) {
+      if (!isOffRoad && yBallistic > groundH + droopThreshold) {
         this.airborne = true;
         this._wasAirborne = true;
         this.y = yBallistic;
         this.vz -= g * h;
       } else {
-        if (this._wasAirborne && this.vz < -0.5) {
-          const imp = clamp(-this.vz * 0.65, 0, 4.5);
+        if (this._wasAirborne && this.vz < -0.7) {
+          const imp = clamp((-this.vz - 0.35) * 0.62, 0, 3.6);
           for (let i = 0; i < 4; i++) this.suspVel[i] += imp;
           this._lastImpactVz = -this.vz;
-          this.landingImpact = Math.max(this.landingImpact, clamp((-this.vz - 0.5) / 5.5, 0.1, 1.0));
+          this.landingImpact = Math.max(this.landingImpact, clamp((-this.vz - 0.7) / 5.5, 0.1, 1.0));
         }
         this._wasAirborne = false;
         this.airborne = false;
-        // Smooth vertical velocity strictly from longitudinal road slope on-road; zero launch impulse off-road
-        this.vz = (!isOffRoad && ground?.slopeForward && this.vx > 8)
-          ? clamp(this.vx * Math.sin(ground.slopeForward), -6.0, 5.5)
+        // Only build upward crest launch velocity on genuine steep climbs (> 0.08 rad ~4.6 deg) at high speed;
+        // smooth gently so gentle rolling hills at 150+ km/h stay 100% planted with full steering grip!
+        const slopeFwd = ground?.slopeForward ?? 0;
+        const targetVz = (!isOffRoad && slopeFwd > 0.08 && this.vx > 14)
+          ? clamp(this.vx * Math.sin(slopeFwd), 0, 6.2)
           : 0;
+        this.vz += (targetVz - this.vz) * clamp(h * 18, 0, 1);
         this.y = isOffRoad ? this.y + (groundH - this.y) * clamp(h * 28, 0, 1) : groundH;
         if (this.y < groundH) this.y = groundH;
       }
@@ -445,16 +489,16 @@ export class RallyChassis {
       // Total torque at center differential output
       const tDriveline = tClutch * totalRatio * GEARBOX.efficiency;
 
-      // Center differential torque split + 1.5-way ramp locking torque
-      // On power: planted 45/55 AWD pull; on lift-off coast: rear-biased engine-braking drag keeps front tires
-      // 100% free for pure lateral bite while unloading & rotating the rear for crisp lift-off turn-in!
+      // Center differential torque split + active throttle-progressive 1.5-way ramp locking torque
+      // On power: planted AWD traction that tightens gently under high throttle for composed corner exits;
+      // on lift-off coast: rear-biased engine-braking drag frees front lateral bite for sharp apex rotation.
       const isCoasting = tDriveline < -20;
       const frontFrac = centerCoupled > 0.1
         ? (isCoasting ? 0.32 : this.diff.centerBiasFront)
         : 1.0;
       const rearFrac = centerCoupled > 0.1 ? (1 - frontFrac) : 0.0;
-      const centerCoastScale = isCoasting ? 0.50 : 1.0;
-      const tCenterLock = centerCoupled * this.diff.centerLock * centerCoastScale * 450 * clamp(omegaRear - omegaFront, -25, 25);
+      const centerActiveLock = isCoasting ? 0.50 : (0.88 + 0.28 * throttleIn);
+      const tCenterLock = centerCoupled * this.diff.centerLock * centerActiveLock * 460 * clamp(omegaRear - omegaFront, -25, 25);
       const tAxleFront = tDriveline * frontFrac + tCenterLock;
       const tAxleRear = tDriveline * rearFrac - tCenterLock;
 
@@ -506,14 +550,21 @@ export class RallyChassis {
         const kappa = this.wheelSlip[i] + (kappaRaw - this.wheelSlip[i]) * relaxBlend;
         const alpha = this.wheelAlpha[i] + (alphaRaw - this.wheelAlpha[i]) * relaxBlend;
 
-        const tire = computeTireForce(kappa, alpha, this.fz[i], surf, tireGripMult);
+        // Per-wheel verge / snowbank surface transition: wheels off the road lose grip & gain drag,
+        // creating genuine asymmetric tug in the steering wheel when cutting a corner too deep!
+        const wheelIsOff = Array.isArray(ground?.wheelOffRoad) ? Boolean(ground.wheelOffRoad[i]) : false;
+        const cornerGripMult = wheelIsOff
+          ? tireGripMult * (surf.name === 'snow' ? 0.62 : 0.74)
+          : tireGripMult * (1 - 0.10 * this.chassisDamage);
+        const tire = computeTireForce(kappa, alpha, this.fz[i], surf, cornerGripMult);
         this.wheelSlip[i] = kappa;
         this.wheelAlpha[i] = alpha;
 
         // Brake + Handbrake + Rolling Resistance (implicit Coulomb clamping: can arrest spin, never reverse it)
         const tBrakeMag = brakeIn * brakeMaxTorque * (c.isRear ? (1 - brakeBiasFront) : brakeBiasFront)
           + (c.isRear ? handbrakeIn * handbrakeTorque : 0);
-        const tRollMag = surf.rollRes * this.fz[i] * wheelRadius;
+        const cornerRollRes = surf.rollRes + (wheelIsOff ? (surf.name === 'snow' ? 0.095 : 0.072) : 0);
+        const tRollMag = cornerRollRes * this.fz[i] * wheelRadius;
 
         const omegaFree = this.wheelOmega[i] + ((tDrive[i] - tire.fx * wheelRadius) / wheelInertia) * h;
         const maxBrakeDelta = ((tBrakeMag + tRollMag) / wheelInertia) * h;
@@ -523,9 +574,12 @@ export class RallyChassis {
           this.wheelOmega[i] = clamp(omegaFree - Math.sign(omegaFree) * maxBrakeDelta, -120, 260);
         }
 
-        // Rotate tire force back to body frame
-        const fbx = tire.fx * cs - tire.fy * sn;
-        const fby = tire.fx * sn + tire.fy * cs;
+        // Rotate tire force back to body frame (+ direct ditch/snowbank soil-plowing drag on off-road corners!)
+        const fVergePlow = (wheelIsOff && Math.abs(vwx) > 1.0)
+          ? -Math.sign(vwx) * this.fz[i] * (surf.name === 'snow' ? 0.24 : 0.18)
+          : 0;
+        const fbx = (tire.fx + fVergePlow) * cs - tire.fy * sn;
+        const fby = (tire.fx + fVergePlow) * sn + tire.fy * cs;
         sumFx += fbx;
         sumFy += fby;
         sumMz += c.rx * fby - c.ry * fbx;
@@ -547,18 +601,24 @@ export class RallyChassis {
 
       const dvx = axBody + this.vy * this.vyaw;
       const dvy = ayBody - this.vx * this.vyaw;
-      // Progressive rally stability damping: lets crisp lift-off turn-in & handbrake hairpin flicks flow,
+      // Progressive rally stability damping: lets crisp lift-off, trail-braking & handbrake hairpin flicks flow,
       // while firmly arresting uncontrolled high-angle spinouts (>18 deg) for planted corner exits.
       const absSlipAngle = speed > 3.5 ? Math.abs(Math.atan2(this.vy, Math.abs(this.vx) + 1.0)) : 0;
-      const baseYawDamp = (surf.name === 'tarmac' ? 240 : 420) * (1 - 0.72 * handbrakeIn);
-      const excessSlip = Math.max(0, absSlipAngle - 0.30); // kicks in progressively above ~17 deg
+      const baseYawDamp = ((surf.name === 'tarmac' || surf.name === 'wet_tarmac') ? 245 : 415) * (1 - 0.72 * handbrakeIn);
+      const excessSlip = Math.max(0, absSlipAngle - 0.31); // kicks in progressively above ~18 deg
       const antiSpinGain = 1 + excessSlip * 4.0 * (1 - 0.65 * handbrakeIn);
       const yawDamp = speed > 3.5 ? -this.vyaw * baseYawDamp * antiSpinGain : 0;
-      // Lift-off / trail-braking nose-bite rotation couple coupled strictly to genuine forward weight transfer
+      // Lift-off + Trail-Braking nose-bite rotation couple coupled strictly to genuine forward weight transfer
+      // (fades out if front wheels lock under panic braking >0.85 so threshold trail-braking feels authentic!)
+      const isTrailBraking = !this.airborne && brakeIn > 0.05 && brakeIn < 0.85 && handbrakeIn < 0.2 && speed > 6 && Math.abs(this.wheelSteer) > 0.02;
+      const trailWindow = isTrailBraking ? Math.sin(clamp((brakeIn - 0.05) / 0.80, 0, 1) * Math.PI) : 0;
       const liftTurnIn = (isLiftOff && !this.airborne && speed > 6 && Math.abs(this.wheelSteer) > 0.02)
         ? this.wheelSteer * clamp(-this.ax / 2.2, 0, 1.2) * 7400
         : 0;
-      const dvyaw = (sumMz + yawDamp + liftTurnIn) / yawInertia;
+      const trailTurnIn = isTrailBraking
+        ? this.wheelSteer * clamp(-this.ax / 4.5, 0, 1.25) * 4200 * trailWindow
+        : 0;
+      const dvyaw = (sumMz + yawDamp + liftTurnIn + trailTurnIn) / yawInertia;
 
       this.vx += dvx * h;
       this.vy += dvy * h;
@@ -580,16 +640,22 @@ export class RallyChassis {
       this.x += vWorldX * h;
       this.z += vWorldZ * h;
 
-      // 4-Corner spring-damper suspension integration & coupled body pitch/roll/heave
+      // 4-Corner asymmetric WRC coilover spring-damper integration + progressive rubber bump-stops
       const { suspStiffness, suspDamping, suspTravel } = this.spec;
       const cornerMass = mass * 0.25;
-      const gravelBump = (!this.airborne && surf.name === 'gravel' && speed > 4)
-        ? Math.sin(this.x * 1.9 + this.z * 2.3) * 0.008 * clamp(speed / 25, 0, 1)
+      const roughSurface = surf.name === 'gravel' || surf.name === 'mud';
+      const gravelBump = (!this.airborne && roughSurface && speed > 4)
+        ? Math.sin(this.x * 1.9 + this.z * 2.3) * (surf.name === 'mud' ? 0.011 : 0.008) * clamp(speed / 25, 0, 1)
         : 0;
+      const bumpStopStart = suspTravel * 0.78;
       for (let i = 0; i < 4; i++) {
         const targetComp = this.airborne ? -0.09 : clamp(this.fz[i] / suspStiffness + (i % 2 ? gravelBump : -gravelBump), -0.06, suspTravel);
-        const fSpring = suspStiffness * (targetComp - this.suspComp[i]);
-        const fDamp = -suspDamping * this.suspVel[i];
+        const compExcess = Math.max(0, this.suspComp[i] - bumpStopStart);
+        const fBumpStop = compExcess > 0 ? -suspStiffness * 3.2 * compExcess : 0;
+        const fSpring = suspStiffness * (targetComp - this.suspComp[i]) + fBumpStop;
+        // Asymmetric rally valving: softer bump compression (0.82x) absorbs impacts, firmer rebound (1.30x) kills pogo!
+        const dampRate = this.suspVel[i] >= 0 ? suspDamping * 0.82 : suspDamping * 1.30;
+        const fDamp = -dampRate * this.suspVel[i];
         this.suspVel[i] += ((fSpring + fDamp) / cornerMass) * h;
         this.suspComp[i] = clamp(this.suspComp[i] + this.suspVel[i] * h, -0.10, suspTravel);
       }
@@ -598,13 +664,94 @@ export class RallyChassis {
       const leftAvg = 0.5 * (this.suspComp[0] + this.suspComp[2]);
       const rightAvg = 0.5 * (this.suspComp[1] + this.suspComp[3]);
       const staticComp = (mass * g * 0.25) / suspStiffness;
-      this.bodyHeave = clamp(staticComp - 0.5 * (frontAvg + rearAvg), -0.14, 0.14);
+      this.bodyHeave = clamp(staticComp - 0.5 * (frontAvg + rearAvg), -0.06, 0.065);
       // Positive pitch = nose down; positive roll = left up / right down
-      this.pitch = clamp((frontAvg - rearAvg) / wheelbase, -0.12, 0.12);
-      this.roll = clamp((rightAvg - leftAvg) / track, -0.13, 0.13);
+      this.pitch = clamp((frontAvg - rearAvg) / wheelbase, -0.09, 0.09);
+      this.roll = clamp((rightAvg - leftAvg) / track, -0.10, 0.10);
     }
 
     return this.getTelemetry();
+  }
+
+  /**
+   * Physical rigid-body collision response against tree trunks, boulders, barriers & guardrails.
+   * Pushes chassis cleanly out along outward unit normal (nx, nz), resolves glancing vs head-on impact
+   * with realistic deflection, yaw spin & speed absorption (never launches skyward or creates NaN).
+   * @param {number} nx Outward unit normal X (pointing from obstacle toward car)
+   * @param {number} nz Outward unit normal Z
+   * @param {number} penetration Overlap distance [m] (> 0)
+   * @param {number} stiffness Restitution/hardness factor (0.2 = soft bush/snowbank, 0.9 = rock/tree)
+   */
+  applyObstacleCollision(nx, nz, penetration, stiffness = 0.78) {
+    if (!Number.isFinite(nx) || !Number.isFinite(nz) || !Number.isFinite(penetration) || penetration <= 0) {
+      return { hit: false, impactSpeed: 0, severity: 0 };
+    }
+    const nLen = Math.hypot(nx, nz);
+    if (nLen < 1e-5) return { hit: false, impactSpeed: 0, severity: 0 };
+    const ux = nx / nLen;
+    const uz = nz / nLen;
+
+    // 1. Positional separation (clamped so car never teleports)
+    const push = Math.min(penetration + 0.04, 1.4);
+    this.x += ux * push;
+    this.z += uz * push;
+    this.vz = Math.min(this.vz, 0); // Never launch car skyward on impact
+
+    // 2. Transform body velocity to world velocity (+Z forward when yaw = 0, +X left)
+    const cy = Math.cos(this.yaw);
+    const sy = Math.sin(this.yaw);
+    const vWorldX = this.vx * sy + this.vy * cy;
+    const vWorldZ = this.vx * cy - this.vy * sy;
+
+    const vn = vWorldX * ux + vWorldZ * uz; // < 0 means moving into obstacle
+    if (vn >= 0) {
+      return { hit: true, impactSpeed: 0, severity: 0 };
+    }
+
+    const impactSpeed = -vn;
+    const hardness = clamp(stiffness, 0.15, 1.0);
+    const restitution = 0.12 + 0.14 * hardness;
+    const tangDamp = clamp(1 - (0.14 + 0.22 * hardness) * clamp(impactSpeed / 18, 0.2, 1), 0.45, 0.92);
+
+    // Split into normal & tangential components
+    const tx = -uz;
+    const tz = ux;
+    const vt = vWorldX * tx + vWorldZ * tz;
+
+    const newVn = impactSpeed * restitution;
+    const newVt = vt * tangDamp;
+    const newWorldX = ux * newVn + tx * newVt;
+    const newWorldZ = uz * newVn + tz * newVt;
+
+    // Transform back to body frame
+    this.vx = newWorldX * sy + newWorldZ * cy;
+    this.vy = newWorldX * cy - newWorldZ * sy;
+
+    // Glancing corner impacts impart realistic yaw spin proportional to cross(forward, normal)
+    const forwardDotNorm = sy * ux + cy * uz; // -1 = head-on, 0 = side scrape
+    const sideCross = sy * uz - cy * ux;
+    const yawKick = clamp(sideCross * impactSpeed * (0.14 + 0.12 * hardness) * (1 - 0.5 * Math.abs(forwardDotNorm)), -2.6, 2.6);
+    this.vyaw = clamp(this.vyaw * 0.65 + yawKick, -3.5, 3.5);
+
+    // Match wheel speeds down gently on severe head-on impacts so engine doesn't surge
+    const speedAfter = Math.hypot(this.vx, this.vy);
+    const targetW = speedAfter / this.spec.wheelRadius;
+    if (impactSpeed > 4.0) {
+      for (let i = 0; i < 4; i++) {
+        this.wheelOmega[i] = this.wheelOmega[i] * 0.5 + targetW * 0.5;
+      }
+      // Subtle suspension jolt on impact
+      const jolt = clamp(impactSpeed * 0.12, 0.2, 2.2);
+      for (let i = 0; i < 4; i++) this.suspVel[i] += jolt;
+    }
+
+    const severity = clamp((impactSpeed - 1.2) / 20, 0, 1);
+    if (impactSpeed > 6.5 && hardness >= 0.65) {
+      // Accumulate mechanical chassis & cooling damage on heavy obstacle hits (repaired in Service Park)
+      const dmgAdd = clamp((impactSpeed - 6.5) * 0.0085 * hardness, 0, 0.14);
+      this.chassisDamage = clamp(this.chassisDamage + dmgAdd, 0, 0.85);
+    }
+    return { hit: true, impactSpeed, severity, chassisDamage: this.chassisDamage };
   }
 
   getTelemetry() {
@@ -643,6 +790,9 @@ export class RallyChassis {
       landingImpact: this.landingImpact,
       wheelSteer: this.wheelSteer,
       surface: this.surfaceName,
+      cylinders: this.ecu.spec?.engine?.cylinders ?? ENGINE.cylinders,
+      redlineRpm: this.ecu.spec?.engine?.redlineRpm ?? ENGINE.redlineRpm,
+      chassisDamage: this.chassisDamage,
       engine: this.lastEngine,
     };
   }

@@ -35,8 +35,13 @@ export class RallyAudio {
     this._prevBoost = 0;
     this._bovCooldown = 0;
     this._alsTimer = 0;
+    this._patterTimer = 0;
     this._noiseBuffer = null;
     this._stoppables = [];
+    this.cockpitFilter = null;
+    this.whineOsc = null;
+    this.whineFilter = null;
+    this.whineGain = null;
   }
 
   init() {
@@ -49,8 +54,12 @@ export class RallyAudio {
     this.ctx = ctx;
     this._noiseBuffer = createNoiseBuffer(ctx, 2.0);
 
-    // Master chain: busGain -> compressor -> masterGain -> destination
+    // Master chain: busGain -> cockpitFilter -> compressor -> masterGain -> destination
     this.busGain = ctx.createGain();
+    this.cockpitFilter = ctx.createBiquadFilter();
+    this.cockpitFilter.type = 'lowpass';
+    this.cockpitFilter.frequency.setValueAtTime(18000, now);
+    this.cockpitFilter.Q.setValueAtTime(0.75, now);
     this.compressor = ctx.createDynamicsCompressor();
     this.compressor.threshold.setValueAtTime(-14, now);
     this.compressor.knee.setValueAtTime(12, now);
@@ -59,7 +68,8 @@ export class RallyAudio {
     this.compressor.release.setValueAtTime(0.12, now);
     this.masterGain = ctx.createGain();
     this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, now);
-    this.busGain.connect(this.compressor);
+    this.busGain.connect(this.cockpitFilter);
+    this.cockpitFilter.connect(this.compressor);
     this.compressor.connect(this.masterGain);
     this.masterGain.connect(ctx.destination);
 
@@ -103,6 +113,17 @@ export class RallyAudio {
     this.turboSine = makeOsc('sine', 950, 1.0, this.turboGain);
     this.turboTri = makeOsc('triangle', 950, 0.28, this.turboGain);
     this.turboGain.connect(this.busGain);
+
+    // 2b. Straight-Cut Sequential Dogbox Transmission Whine (triangle -> bandpass Q=4.0 -> whineGain -> busGain)
+    this.whineFilter = ctx.createBiquadFilter();
+    this.whineFilter.type = 'bandpass';
+    this.whineFilter.frequency.setValueAtTime(420, now);
+    this.whineFilter.Q.setValueAtTime(4.0, now);
+    this.whineGain = ctx.createGain();
+    this.whineGain.gain.setValueAtTime(0, now);
+    this.whineOsc = makeOsc('triangle', 420, 1.0, this.whineFilter);
+    this.whineFilter.connect(this.whineGain);
+    this.whineGain.connect(this.busGain);
 
     // 4. Surface Tire Scrub / Gravel Spray + Dual-Osc Tire Squeal + Off-Road Rumble
     this.tireNoise = ctx.createBufferSource();
@@ -177,12 +198,13 @@ export class RallyAudio {
     const ecu = eng.ecu ?? {};
     const rpm = clamp(telemetry.rpm ?? 1100, 600, 9500);
 
-    // 1. 4-Cylinder WRC Engine (2nd order firing fundamental + sub/upper orders)
-    const f1 = (2 * rpm) / 60;
+    // 1. Multi-Cylinder WRC Engine (4-cyl = 2.0*N, Audi S1 E2 5-cyl = 2.5*N iconic Group B warble!)
+    const cylinders = clamp(telemetry.cylinders ?? 4, 3, 8);
+    const f1 = ((cylinders * 0.5) * rpm) / 60;
     this.engOsc1.frequency.setTargetAtTime(0.5 * f1, now, 0.015);
     this.engOsc2.frequency.setTargetAtTime(f1, now, 0.015);
-    this.engOsc4.frequency.setTargetAtTime(2 * f1, now, 0.015);
-    this.engOsc6.frequency.setTargetAtTime(3 * f1, now, 0.015);
+    this.engOsc4.frequency.setTargetAtTime((cylinders === 5 ? 1.5 : 2.0) * f1, now, 0.015);
+    this.engOsc6.frequency.setTargetAtTime((cylinders === 5 ? 2.5 : 3.0) * f1, now, 0.015);
 
     const pMaxBar = clamp(eng.pMaxBar ?? 20, 5, 160);
     const boostGauge = clamp(eng.boostBarGauge ?? 0, -0.8, 2.2);
@@ -243,11 +265,15 @@ export class RallyAudio {
       const speedNorm = clamp(speedMs / 35, 0, 1);
       const speedFade = clamp(speedMs / 6, 0, 1);
 
-      // Off-road heavier low-mid dirt rumble
+      // Off-road heavier low-mid dirt rumble (and mud slip rumble)
       if (offRoad) {
         const dirtActivity = clamp(0.35 * speedNorm + 0.65 * clamp(avgSlip + driftDeg / 35, 0, 1), 0, 1);
         this.rumbleFilter.frequency.setTargetAtTime(145 + speedNorm * 110 + dirtActivity * 70, now, 0.035);
         this.rumbleGain.gain.setTargetAtTime((0.12 + 0.18 * dirtActivity) * speedFade, now, 0.035);
+      } else if (telemetry.surface === 'mud') {
+        const mudSlip = clamp(avgSlip * 1.15 + driftDeg / 32, 0, 1);
+        this.rumbleFilter.frequency.setTargetAtTime(135 + speedNorm * 85 + mudSlip * 75, now, 0.035);
+        this.rumbleGain.gain.setTargetAtTime((0.05 + 0.19 * mudSlip) * speedFade, now, 0.035);
       } else {
         this.rumbleGain.gain.setTargetAtTime(0, now, 0.04);
       }
@@ -259,6 +285,16 @@ export class RallyAudio {
         this.tireFilter.frequency.setTargetAtTime(1120 + clamp(slide * 380 + speedMs * 3.5, 0, 480), now, 0.03);
         this.tireFilter.Q.setTargetAtTime(3.6 + slide * 2.4, now, 0.04);
         this.tireGain.gain.setTargetAtTime(scrubGain, now, 0.03);
+      } else if (telemetry.surface === 'wet_tarmac' && !offRoad) {
+        const activity = clamp(0.35 * speedNorm + 0.65 * clamp(avgSlip * 1.2 + driftDeg / 30, 0, 1), 0, 1);
+        this.tireFilter.frequency.setTargetAtTime(1750 + speedNorm * 580 + activity * 320, now, 0.035);
+        this.tireFilter.Q.setTargetAtTime(0.85, now, 0.04);
+        this.tireGain.gain.setTargetAtTime((0.035 + 0.15 * activity) * speedFade, now, 0.035);
+      } else if (telemetry.surface === 'mud' && !offRoad) {
+        const activity = clamp(0.25 * speedNorm + 0.75 * clamp(avgSlip * 1.15 + driftDeg / 32, 0, 1), 0, 1);
+        this.tireFilter.frequency.setTargetAtTime(460 + speedNorm * 220 + activity * 200, now, 0.035);
+        this.tireFilter.Q.setTargetAtTime(0.9, now, 0.04);
+        this.tireGain.gain.setTargetAtTime((0.045 + 0.18 * activity) * speedFade, now, 0.035);
       } else if (telemetry.surface === 'snow' && !offRoad) {
         const activity = clamp(0.2 * speedNorm + 0.8 * clamp(avgSlip + driftDeg / 35, 0, 1), 0, 1);
         this.tireFilter.frequency.setTargetAtTime(1400 + speedNorm * 650, now, 0.04);
@@ -281,7 +317,13 @@ export class RallyAudio {
           squealLevel = 0.15 * Math.pow(slide, 0.85) * clamp(speedMs / 7, 0, 1);
           squealBaseHz = 860 + clamp(speedMs * 9.5 + slide * 320, 0, 720) + Math.sin(now * 28) * 16 * slide;
         }
-      } else if (!offRoad && telemetry.surface !== 'snow' && (driftDeg > 11 || avgSlip > 0.35) && speedMs > 4.0) {
+      } else if (telemetry.surface === 'wet_tarmac' && !offRoad) {
+        if ((driftDeg > 7 || avgSlip > 0.22) && speedMs > 2.5) {
+          const wetSlide = clamp(Math.max((driftDeg - 7) / 22, (avgSlip - 0.22) / 0.78), 0, 1);
+          squealLevel = 0.105 * Math.pow(wetSlide, 0.9) * clamp(speedMs / 7, 0, 1);
+          squealBaseHz = 1040 + clamp(speedMs * 10.5 + wetSlide * 360, 0, 760) + Math.sin(now * 32) * 18 * wetSlide;
+        }
+      } else if (!offRoad && telemetry.surface !== 'snow' && telemetry.surface !== 'mud' && (driftDeg > 11 || avgSlip > 0.35) && speedMs > 4.0) {
         const gravelBite = clamp(Math.max((driftDeg - 11) / 26, (avgSlip - 0.35) / 0.65), 0, 1);
         squealLevel = 0.045 * gravelBite * clamp(speedMs / 10, 0, 1);
         squealBaseHz = 760 + clamp(speedMs * 7.0 + gravelBite * 220, 0, 520);
@@ -296,6 +338,69 @@ export class RallyAudio {
       } else {
         this.squealGain.gain.setTargetAtTime(0, now, 0.035);
       }
+    }
+
+    // 5. Straight-Cut Sequential Dogbox Transmission Whine
+    if (this.whineOsc && this.whineFilter && this.whineGain) {
+      const whineFreq = clamp(420 + speedMs * 64, 400, 3400);
+      const inNeutral = telemetry.gearIndex === 1 || telemetry.gearName === 'N';
+      const speedWhineNorm = clamp((speedMs - 1.2) / 36, 0, 1);
+      const overrunLoad = clamp(speedMs / 16, 0, 1) * 0.42;
+      const driveLoad = Math.max(loadNorm, overrunLoad);
+      const shiftMult = telemetry.shifting ? 0.45 : 1.0;
+      const dogboxGain = inNeutral || speedMs < 1.2 ? 0 : speedWhineNorm * (0.022 + 0.058 * driveLoad) * shiftMult;
+      this.whineOsc.frequency.setTargetAtTime(whineFreq, now, 0.025);
+      this.whineFilter.frequency.setTargetAtTime(whineFreq, now, 0.025);
+      this.whineGain.gain.setTargetAtTime(dogboxGain, now, 0.03);
+    }
+
+    // 6. Underbody Gravel/Stone Patter (12–22 ms floorpan pings on gravel, mud, or off-road > 6 m/s)
+    const isLooseSurface = offRoad || telemetry.surface === 'gravel' || telemetry.surface === 'mud';
+    if (!telemetry.airborne && speedMs > 6 && isLooseSurface) {
+      const slideActivity = clamp(avgSlip * 1.1 + driftDeg / 32, 0, 1);
+      const speedActivity = clamp((speedMs - 6) / 30, 0.1, 1);
+      const patterRate = 6 + speedActivity * 18 + slideActivity * 16;
+      this._patterTimer -= safeDt * patterRate;
+      if (this._patterTimer <= 0) {
+        this._patterTimer = 0.45 + Math.random() * 0.9;
+        this._triggerStonePatter(now, clamp(0.35 * speedActivity + 0.65 * slideActivity, 0.15, 1.0));
+      }
+    } else {
+      this._patterTimer = 0;
+    }
+
+    // 7. 1P Cockpit Acoustic Filter (enclosed cabin lowpass)
+    if (this.cockpitFilter) {
+      const targetCutoff = telemetry.inCockpit === true ? 2800 : 18000;
+      this.cockpitFilter.frequency.setTargetAtTime(targetCutoff, now, 0.06);
+    }
+  }
+
+  playSectorChime(isFaster = true) {
+    if (!this.initialized || !this.ctx || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const notes = isFaster
+      ? [
+          { freq: 880, start: 0.0, dur: 0.075, peak: 0.16 },
+          { freq: 1320, start: 0.065, dur: 0.14, peak: 0.18 },
+        ]
+      : [
+          { freq: 620, start: 0.0, dur: 0.085, peak: 0.14 },
+          { freq: 520, start: 0.075, dur: 0.15, peak: 0.13 },
+        ];
+    for (const n of notes) {
+      const t0 = now + n.start;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(n.freq, t0);
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(n.peak, t0 + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + n.dur);
+      osc.connect(g);
+      g.connect(this.masterGain);
+      osc.start(t0);
+      osc.stop(t0 + n.dur + 0.015);
     }
   }
 
@@ -331,6 +436,70 @@ export class RallyAudio {
     g.connect(this.busGain);
     osc.start(now);
     osc.stop(now + 0.17);
+  }
+
+  playCrashThud(intensity = 0.6) {
+    if (!this.initialized || !this.ctx || this.muted || this.ctx.state !== 'running') return;
+    const now = this.ctx.currentTime;
+    const str = clamp(Number.isFinite(intensity) ? intensity : 0.6, 0.15, 1.0);
+
+    // Low-end chassis impact punch (triangle + sine sub sweep 135 Hz -> 28 Hz over 0.18 s)
+    const punchOsc = this.ctx.createOscillator();
+    punchOsc.type = 'triangle';
+    punchOsc.frequency.setValueAtTime(135, now);
+    punchOsc.frequency.exponentialRampToValueAtTime(28, now + 0.18);
+
+    const subOsc = this.ctx.createOscillator();
+    subOsc.type = 'sine';
+    subOsc.frequency.setValueAtTime(135, now);
+    subOsc.frequency.exponentialRampToValueAtTime(28, now + 0.18);
+
+    const punchGain = this.ctx.createGain();
+    punchGain.gain.setValueAtTime(0.001, now);
+    punchGain.gain.linearRampToValueAtTime(0.40 * str, now + 0.005);
+    punchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.19);
+
+    const triLevel = this.ctx.createGain();
+    triLevel.gain.setValueAtTime(0.65, now);
+    const subLevel = this.ctx.createGain();
+    subLevel.gain.setValueAtTime(0.55, now);
+
+    punchOsc.connect(triLevel);
+    subOsc.connect(subLevel);
+    triLevel.connect(punchGain);
+    subLevel.connect(punchGain);
+    punchGain.connect(this.busGain);
+
+    punchOsc.start(now);
+    subOsc.start(now);
+    punchOsc.stop(now + 0.20);
+    subOsc.stop(now + 0.20);
+
+    // Filtered noise crunch/scrape (bandpass 420–950 Hz, 0.14–0.24 s decay scaled by intensity)
+    if (this._noiseBuffer) {
+      const noiseDur = 0.14 + 0.10 * str;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this._noiseBuffer;
+      src.loop = true;
+
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(420 + 530 * str, now);
+      bp.frequency.exponentialRampToValueAtTime(420, now + noiseDur);
+      bp.Q.setValueAtTime(1.25, now);
+
+      const nGain = this.ctx.createGain();
+      nGain.gain.setValueAtTime(0.001, now);
+      nGain.gain.linearRampToValueAtTime(0.32 * str, now + 0.006);
+      nGain.gain.exponentialRampToValueAtTime(0.001, now + noiseDur);
+
+      src.connect(bp);
+      bp.connect(nGain);
+      nGain.connect(this.busGain);
+
+      src.start(now, Math.random());
+      src.stop(now + noiseDur + 0.015);
+    }
   }
 
   _runUiSound(fn) {
@@ -476,6 +645,32 @@ export class RallyAudio {
     thump.stop(now + 0.085);
   }
 
+  _triggerStonePatter(now, intensity) {
+    if (!this._noiseBuffer) return;
+    const ctx = this.ctx;
+    const dur = 0.012 + Math.random() * 0.010;
+    const amp = (0.045 + 0.085 * intensity) * (0.65 + 0.7 * Math.random());
+    const src = ctx.createBufferSource();
+    src.buffer = this._noiseBuffer;
+    src.loop = true;
+
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(1800 + Math.random() * 2400, now);
+    bp.Q.setValueAtTime(3.2 + Math.random() * 2.8, now);
+
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(amp, now + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + dur);
+
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(this.busGain);
+    src.start(now, Math.random());
+    src.stop(now + dur + 0.005);
+  }
+
   dispose() {
     if (!this.initialized) return;
     for (const node of this._stoppables) {
@@ -483,6 +678,11 @@ export class RallyAudio {
       try { node.disconnect(); } catch (_) { /* ignore */ }
     }
     this._stoppables = [];
+    this._patterTimer = 0;
+    this.cockpitFilter = null;
+    this.whineOsc = null;
+    this.whineFilter = null;
+    this.whineGain = null;
     try { this.ctx?.close(); } catch (_) { /* ignore */ }
     this.ctx = null;
     this.initialized = false;

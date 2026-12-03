@@ -6,60 +6,171 @@
 import { clamp } from '../engine/constants.js';
 import { solveSteadyState } from '../engine/ecu.js';
 
+/**
+ * Deterministic Curated 12 km (~10-minute) World Rally Stage Blueprint Builder.
+ * Builds highly curvy, non-self-intersecting marathon stages (~11.5-12.8 km) packed with
+ * tight hairpins, switchbacks, rapid S-bends, double-apex sweepers, chicanes & blind crests.
+ */
+function buildMarathonStageWaypoints({
+  seed = 1,
+  targetKm = 12.2,
+  climbProfile = 'rolling', // 'rolling' | 'alpine' | 'canyon' | 'touge' | 'savanna' | 'coastal'
+  hairpinRate = 0.24,
+  sBendRate = 0.34,
+  crestAmp = 5.5,
+  maxClimb = 42,
+}) {
+  // Deterministic PRNG
+  let s = seed >>> 0;
+  const rng = () => {
+    s |= 0;
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+
+  const wps = [[0, 0, 0], [0, 0.3, 75]];
+  let x = 0;
+  let y = 0.3;
+  let z = 75;
+  let distAcc = 75;
+  let lastSide = 1;
+  const targetM = targetKm * 1000;
+
+  const pushPt = (nx, ny, nz) => {
+    const prev = wps[wps.length - 1];
+    distAcc += Math.hypot(nx - prev[0], ny - prev[1], nz - prev[2]);
+    x = nx;
+    y = ny;
+    z = nz;
+    wps.push([Number(x.toFixed(1)), Number(y.toFixed(1)), Number(z.toFixed(1))]);
+  };
+
+  const targetElevAt = (frac) => {
+    if (climbProfile === 'alpine') {
+      // Steady dramatic mountain climb up to summit at 70%, technical descent
+      return frac < 0.72 ? maxClimb * Math.pow(frac / 0.72, 1.05) : maxClimb * (1 - 0.32 * ((frac - 0.72) / 0.28));
+    }
+    if (climbProfile === 'touge') {
+      // Twin mountain pass crests
+      return maxClimb * (0.55 * Math.sin(frac * Math.PI) + 0.45 * Math.sin(frac * Math.PI * 2.5) * 0.5 + 0.45 * frac);
+    }
+    if (climbProfile === 'canyon') {
+      return maxClimb * (0.65 * Math.sin(frac * Math.PI * 1.3) + 0.35 * frac);
+    }
+    if (climbProfile === 'savanna') {
+      return maxClimb * (0.4 * Math.sin(frac * Math.PI * 3.0) + 0.3 * Math.cos(frac * Math.PI * 5.0));
+    }
+    if (climbProfile === 'coastal') {
+      return maxClimb * (0.5 + 0.45 * Math.sin(frac * Math.PI * 4.2));
+    }
+    // Rolling Nordic forest crests
+    return maxClimb * (0.45 * Math.sin(frac * Math.PI * 2.2) + 0.35 * Math.sin(frac * Math.PI * 5.5) + 0.2 * frac);
+  };
+
+  let segIdx = 0;
+  while (distAcc < targetM - 220) {
+    segIdx++;
+    const frac = clamp(distAcc / targetM, 0, 1);
+    const baseY = targetElevAt(frac);
+    const roll = rng();
+    const x0 = x;
+    const z0 = z;
+
+    // Keep lateral ribbon bounded within [-420, +420] while advancing Z cleanly (guarantees zero self-intersection!)
+    let dir = lastSide * -1;
+    if (x0 > 240) dir = -1;
+    else if (x0 < -240) dir = 1;
+    else if (rng() < 0.18) dir = lastSide;
+    lastSide = dir;
+
+    if (roll < hairpinRate) {
+      // Tight WRC Switchback Hairpin (min radius ~19-24m -> zero road ribbon pinching, huge rally feel!)
+      const reachX = (112 + rng() * 34) * dir;
+      const climbStep = (climbProfile === 'alpine' || climbProfile === 'touge') ? 3.2 : 1.4;
+      pushPt(x0 + reachX * 0.48, baseY + climbStep * 0.3, z0 + 44);
+      pushPt(x0 + reachX * 0.92, baseY + climbStep * 0.7, z0 + 84);
+      pushPt(x0 + reachX * 1.04, baseY + climbStep * 1.1, z0 + 124);
+      pushPt(x0 + reachX * 0.78, baseY + climbStep * 1.5, z0 + 158);
+      pushPt(x0 + reachX * 0.24, baseY + climbStep * 1.8, z0 + 186);
+      pushPt(x0 - reachX * 0.16, baseY + climbStep * 2.0, z0 + 236);
+    } else if (roll < hairpinRate + sBendRate) {
+      // Rapid Linked Technical S-Bends (crisp alternating rhythm turns!)
+      const amp = 44 + rng() * 22;
+      const stepZ = 58 + rng() * 14;
+      const crest = (rng() - 0.35) * crestAmp;
+      pushPt(x0 + dir * amp * 0.85, baseY + crest * 0.6, z0 + stepZ);
+      pushPt(x0 + dir * amp * 0.12, baseY + crest * 1.1, z0 + stepZ * 1.95);
+      pushPt(x0 - dir * amp * 0.85, baseY - crest * 0.4, z0 + stepZ * 2.90);
+      pushPt(x0 - dir * amp * 0.10, baseY + crest * 0.4, z0 + stepZ * 3.85);
+      pushPt(x0 + dir * amp * 0.60, baseY, z0 + stepZ * 4.80);
+    } else if (roll < hairpinRate + sBendRate + 0.24) {
+      // Double-Apex Tightening 2/3 Corner + Blind Crest
+      const spanX = (86 + rng() * 32) * dir;
+      const stepZ = 62 + rng() * 14;
+      const crestH = crestAmp * (0.8 + rng() * 0.75);
+      pushPt(x0 + spanX * 0.38, baseY + crestH, z0 + stepZ);
+      pushPt(x0 + spanX * 0.88, baseY + crestH * 0.3, z0 + stepZ * 1.95);
+      pushPt(x0 + spanX * 0.98, baseY - crestH * 0.3, z0 + stepZ * 2.80);
+      pushPt(x0 + spanX * 0.48, baseY + crestH * 0.2, z0 + stepZ * 3.65);
+    } else {
+      // Flowing High-Speed Sweeper with Undulating Crests & Technical Chicane
+      const swingX = (76 + rng() * 34) * dir;
+      const stepZ = 70 + rng() * 16;
+      const bump = crestAmp * (0.9 + rng() * 0.85);
+      pushPt(x0 + swingX * 0.54, baseY + bump, z0 + stepZ);
+      pushPt(x0 + swingX * 0.94, baseY - bump * 0.45, z0 + stepZ * 2.0);
+      pushPt(x0 + swingX * 0.38, baseY + bump * 0.7, z0 + stepZ * 2.95);
+      pushPt(x0 - swingX * 0.18, baseY, z0 + stepZ * 3.90);
+    }
+  }
+
+  // Crisp fast finish straight
+  const endY = targetElevAt(1.0);
+  pushPt(x, endY, z + 95);
+  pushPt(x, endY, z + 190);
+  return wps;
+}
+
 export const STAGES = [
   {
     id: 'finland',
-    name: 'Rally Finland — Ouninpohja Sprint',
+    name: 'Rally Finland — Ouninpohja Marathon',
     country: '🇫🇮 FINLAND',
     surface: 'gravel',
     surfaceLabel: 'GRUS',
     difficulty: 'Medel',
-    roadHalfW: 4.1,
-    description: 'Lång, teknisk skogssträcka (~3.9 km) med snabba svepande krön, rytmiska S-kurvor och dubbla hårnålar.',
-    medals: { gold: 118, silver: 138, bronze: 165 },
-    prizes: { finish: 8000, bronze: 6000, silver: 14000, gold: 28000 },
+    roadHalfW: 4.35,
+    description: 'Klassisk finsk ~12.3 km skogsmaraton (~10 min) med täta barrskogsportaler, blinda krönhopp och oändliga S-kurvor.',
+    medals: { gold: 560, silver: 650, bronze: 770 },
+    prizes: { finish: 14000, bronze: 10000, silver: 22000, gold: 45000 },
     biome: {
-      skyTop: 0x25548a, skyMid: 0x8eb6d9, skyHor: 0xc8d7e4, fog: 0xa7bfd4,
-      treeColor: 0x1e3c28, trunkColor: 0x4a3525, terrainRGB: [0.24, 0.36, 0.19], rockColor: 0x6b7280,
+      skyTop: 0x1d4f8a, skyMid: 0x7fb0dc, skyHor: 0xd4e2ee, fog: 0x9eb8ce,
+      treeColor: 0x1a3a24, trunkColor: 0x4a3525, terrainRGB: [0.22, 0.35, 0.17], rockColor: 0x6b7280,
+      treeStyle: 'nordic', weather: 'clear',
+      lighting: { sunColor: 0xfff0d4, sunIntensity: 2.35, sunPos: [68, 50, 42], hemiSky: 0xdceeff, hemiGround: 0x2d3f26, fogDensity: 0.00068, headlightsOn: false },
     },
-    waypoints: [
-      [0, 0, 0], [0, 0.4, 85], [14, 3.0, 175], [56, 8.2, 260], [118, 2.2, 332],
-      [172, 4.4, 415], [186, 8.0, 505], [142, 5.2, 595], [88, 6.8, 682], [95, 11.8, 778],
-      [154, 5.8, 862], [238, 5.0, 922], [332, 7.2, 958], [412, 10.2, 1015], [442, 12.2, 1092],
-      [446, 13.4, 1168], [476, 14.0, 1218], [530, 14.2, 1215], [562, 13.4, 1162], [575, 11.8, 1085],
-      [622, 9.6, 1008], [705, 11.4, 962], [754, 13.6, 882], [774, 10.2, 795],
-      [836, 8.2, 725], [924, 7.8, 692], [1010, 9.4, 650], [1072, 11.2, 582], [1135, 10.4, 515],
-      [1218, 9.8, 495], [1295, 11.5, 532], [1342, 13.2, 602], [1325, 14.2, 654], [1274, 14.4, 658],
-      [1246, 13.6, 704], [1282, 12.0, 774], [1364, 14.6, 826], [1454, 9.0, 862], [1542, 6.8, 922],
-      [1612, 6.0, 1002], [1668, 4.8, 1090], [1710, 4.0, 1185], [1740, 3.8, 1280],
-    ],
+    waypoints: buildMarathonStageWaypoints({ seed: 1041, targetKm: 12.3, climbProfile: 'rolling', hairpinRate: 0.20, sBendRate: 0.38, crestAmp: 6.8, maxClimb: 36 }),
   },
   {
     id: 'sweden',
-    name: 'Rally Sweden — Värmland Ridge',
+    name: 'Rally Sweden — Värmland Winter',
     country: '🇸🇪 SVERIGE',
     surface: 'snow',
     surfaceLabel: 'SNÖ & IS',
     difficulty: 'Medel',
-    roadHalfW: 4.3,
-    description: 'Slingrig vintersträcka (~3.9 km) inspirerad av Rusava-skogen med långa svepare, S-kombinationer och snövallshårnålar.',
-    medals: { gold: 124, silver: 146, bronze: 174 },
-    prizes: { finish: 9000, bronze: 7000, silver: 16000, gold: 32000 },
+    roadHalfW: 4.45,
+    description: 'Djupa snövallar och trånga vintertunnlar genom ~12.2 km värmländsk granskog — perfekta skandinaviska retursladdar!',
+    medals: { gold: 590, silver: 685, bronze: 810 },
+    prizes: { finish: 15000, bronze: 11000, silver: 24000, gold: 48000 },
     biome: {
-      skyTop: 0x3b638c, skyMid: 0xb7cde0, skyHor: 0xe6eff7, fog: 0xd5e3ef,
-      treeColor: 0x29443a, trunkColor: 0x4b3a2c, terrainRGB: [0.84, 0.89, 0.94], rockColor: 0x94a3b8,
+      skyTop: 0x2b5482, skyMid: 0x9bbcd9, skyHor: 0xe2ecf6, fog: 0xc4d7e8,
+      treeColor: 0x234136, trunkColor: 0x4b3a2c, terrainRGB: [0.82, 0.88, 0.94], rockColor: 0x94a3b8,
+      treeStyle: 'winter', weather: 'snow',
+      lighting: { sunColor: 0xffe4c4, sunIntensity: 1.95, sunPos: [82, 26, 36], hemiSky: 0xd8ecff, hemiGround: 0x7f93a8, fogDensity: 0.00095, headlightsOn: true },
     },
-    waypoints: [
-      [0, 0, 0], [0, 0.2, 85], [-20, 1.6, 175], [-74, 3.5, 252], [-146, 4.8, 315],
-      [-192, 3.0, 398], [-178, 2.2, 488], [-112, 4.5, 558], [-22, 6.2, 608], [76, 5.0, 646],
-      [164, 3.6, 700], [218, 5.2, 778], [212, 7.0, 862], [150, 8.2, 922], [72, 7.4, 968],
-      [34, 6.4, 1038], [58, 5.6, 1118], [132, 6.8, 1172], [220, 8.4, 1205], [298, 9.6, 1256],
-      [332, 10.6, 1322], [306, 11.4, 1372], [254, 11.8, 1370], [234, 11.0, 1418], [278, 9.8, 1492],
-      [358, 8.4, 1546], [434, 7.2, 1612], [468, 6.5, 1698], [442, 8.0, 1786], [372, 9.8, 1852],
-      [290, 9.0, 1906], [244, 7.4, 1982], [258, 6.2, 2066], [326, 5.6, 2132], [418, 6.4, 2178],
-      [496, 7.6, 2232], [534, 8.6, 2302], [510, 9.2, 2354], [458, 9.0, 2360], [438, 8.0, 2412],
-      [482, 6.6, 2490], [562, 5.2, 2555], [652, 4.2, 2608], [745, 3.5, 2652], [840, 3.2, 2690],
-    ],
+    waypoints: buildMarathonStageWaypoints({ seed: 2077, targetKm: 12.2, climbProfile: 'rolling', hairpinRate: 0.24, sBendRate: 0.36, crestAmp: 4.8, maxClimb: 28 }),
   },
   {
     id: 'montecarlo',
@@ -68,25 +179,17 @@ export const STAGES = [
     surface: 'tarmac',
     surfaceLabel: 'ASFALT',
     difficulty: 'Svår',
-    roadHalfW: 3.85,
-    description: 'Klassisk bergsasfalt (~3.7 km) i Kroatien/Turini-stil med snabba S-chikaner, 4 serpentinhårnålar och svepande bergskam.',
-    medals: { gold: 116, silver: 136, bronze: 162 },
-    prizes: { finish: 10000, bronze: 8000, silver: 18000, gold: 36000 },
+    roadHalfW: 4.10,
+    description: 'Ikonisk ~11.9 km alpasfalt upp mot bergspasset med tätt liggande serpentinhårnålar, räcken och skarpa chikaner.',
+    medals: { gold: 550, silver: 640, bronze: 760 },
+    prizes: { finish: 16000, bronze: 12000, silver: 26000, gold: 52000 },
     biome: {
-      skyTop: 0x1e40af, skyMid: 0x60a5fa, skyHor: 0xdbeafe, fog: 0xbcd3ea,
-      treeColor: 0x244230, trunkColor: 0x524134, terrainRGB: [0.36, 0.38, 0.35], rockColor: 0x78716c,
+      skyTop: 0x162b63, skyMid: 0x4c6fa8, skyHor: 0xd9a78b, fog: 0x98a6bd,
+      treeColor: 0x213e2c, trunkColor: 0x524134, terrainRGB: [0.34, 0.38, 0.33], rockColor: 0x78716c,
+      treeStyle: 'alpine', weather: 'mist',
+      lighting: { sunColor: 0xffc694, sunIntensity: 1.75, sunPos: [-74, 24, 52], hemiSky: 0xaec4e8, hemiGround: 0x2b3038, fogDensity: 0.00092, headlightsOn: true },
     },
-    waypoints: [
-      [0, 0, 0], [0, 1.2, 82], [18, 3.4, 165], [68, 6.0, 232], [142, 8.8, 278],
-      [212, 11.4, 326], [248, 13.8, 388], [228, 15.8, 434], [176, 17.5, 438], [134, 19.2, 476],
-      [148, 21.2, 548], [208, 23.4, 608], [292, 25.2, 646], [376, 26.8, 682], [438, 28.6, 738],
-      [462, 30.6, 798], [432, 32.4, 842], [380, 34.0, 838], [354, 35.6, 882], [384, 37.4, 954],
-      [458, 39.2, 1004], [546, 40.6, 1036], [626, 42.0, 1082], [678, 43.6, 1152], [672, 45.2, 1216],
-      [624, 46.8, 1244], [580, 48.2, 1284], [596, 49.6, 1354], [662, 51.0, 1412], [748, 52.0, 1446],
-      [836, 51.5, 1488], [906, 50.0, 1554], [932, 48.2, 1624], [898, 46.8, 1672], [848, 45.8, 1676],
-      [826, 44.6, 1724], [866, 42.8, 1796], [946, 40.8, 1848], [1034, 39.0, 1882], [1124, 37.5, 1924],
-      [1202, 36.2, 1986], [1262, 35.2, 2066], [1306, 34.5, 2154],
-    ],
+    waypoints: buildMarathonStageWaypoints({ seed: 3099, targetKm: 11.9, climbProfile: 'alpine', hairpinRate: 0.34, sBendRate: 0.34, crestAmp: 3.4, maxClimb: 135 }),
   },
   {
     id: 'acropolis',
@@ -94,26 +197,94 @@ export const STAGES = [
     country: '🇬🇷 GREKLAND',
     surface: 'gravel',
     surfaceLabel: 'BERG-GRUS',
-    difficulty: 'Expert',
-    roadHalfW: 3.95,
-    description: 'Krävande bergssträcka (~3.8 km) med skarpa serpentiner, tekniska S-sektioner och svepande gruskammar.',
-    medals: { gold: 122, silver: 144, bronze: 172 },
-    prizes: { finish: 11000, bronze: 9000, silver: 20000, gold: 40000 },
+    difficulty: 'Svår',
+    roadHalfW: 4.15,
+    description: 'Brant ~12.1 km grekisk bergsklättring omgiven av klippblock, olivlundar och krävande dubbelhårnålar.',
+    medals: { gold: 585, silver: 680, bronze: 805 },
+    prizes: { finish: 17000, bronze: 13000, silver: 28000, gold: 56000 },
     biome: {
-      skyTop: 0x1d4ed8, skyMid: 0x7dd3fc, skyHor: 0xfef3c7, fog: 0xe6d7be,
-      treeColor: 0x3b4d2b, trunkColor: 0x5c4033, terrainRGB: [0.58, 0.45, 0.30], rockColor: 0xa89276,
+      skyTop: 0x1b4ec8, skyMid: 0x6ec3f0, skyHor: 0xfbe8b8, fog: 0xdccbb0,
+      treeColor: 0x3b4d2b, trunkColor: 0x5c4033, terrainRGB: [0.56, 0.43, 0.28], rockColor: 0xa89276,
+      treeStyle: 'mediterranean', weather: 'dust',
+      lighting: { sunColor: 0xfff1cc, sunIntensity: 2.65, sunPos: [55, 68, 35], hemiSky: 0xfff4d9, hemiGround: 0x5c4730, fogDensity: 0.00066, headlightsOn: false },
     },
-    waypoints: [
-      [0, 0, 0], [0, 1.5, 80], [26, 4.6, 160], [82, 8.2, 224], [156, 12.0, 268],
-      [226, 15.8, 316], [262, 19.2, 378], [242, 22.0, 426], [190, 24.4, 430], [160, 26.8, 474],
-      [194, 29.5, 548], [266, 32.4, 602], [354, 35.0, 636], [434, 37.6, 684], [486, 40.4, 756],
-      [482, 43.0, 822], [434, 45.2, 852], [392, 47.2, 896], [412, 49.4, 968], [486, 51.4, 1024],
-      [574, 53.0, 1058], [658, 54.4, 1108], [724, 56.0, 1178], [748, 57.6, 1244], [716, 59.0, 1288],
-      [666, 59.8, 1290], [642, 60.4, 1338], [680, 60.8, 1410], [758, 60.0, 1468], [848, 58.6, 1502],
-      [932, 56.8, 1552], [998, 54.8, 1622], [1032, 52.8, 1708], [1018, 50.8, 1796], [1062, 49.0, 1876],
-      [1144, 47.4, 1932], [1234, 46.0, 1972], [1322, 45.0, 2022], [1396, 44.2, 2092], [1458, 43.6, 2174],
-      [1508, 43.2, 2262], [1548, 43.0, 2352],
-    ],
+    waypoints: buildMarathonStageWaypoints({ seed: 4123, targetKm: 12.1, climbProfile: 'alpine', hairpinRate: 0.32, sBendRate: 0.34, crestAmp: 4.2, maxClimb: 148 }),
+  },
+  {
+    id: 'kenya',
+    name: 'Safari Rally Kenya — Naivasha Savanna',
+    country: '🇰🇪 KENYA',
+    surface: 'mud',
+    surfaceLabel: 'LERA & SAVANN',
+    difficulty: 'Svår',
+    roadHalfW: 4.40,
+    description: 'Vild ~12.5 km rödjord- och lerspecial över kenyansk savann bland akaciaträd, stenblock och snabba S-sektioner.',
+    medals: { gold: 610, silver: 710, bronze: 835 },
+    prizes: { finish: 18000, bronze: 14000, silver: 30000, gold: 60000 },
+    biome: {
+      skyTop: 0x265999, skyMid: 0x89b8d4, skyHor: 0xf7d79d, fog: 0xd8bd92,
+      treeColor: 0x445728, trunkColor: 0x5a3e28, terrainRGB: [0.58, 0.36, 0.20], rockColor: 0x8c6d53,
+      treeStyle: 'savanna', weather: 'dust',
+      lighting: { sunColor: 0xffdf9e, sunIntensity: 2.75, sunPos: [62, 60, -34], hemiSky: 0xffebc2, hemiGround: 0x663f22, fogDensity: 0.00075, headlightsOn: false },
+    },
+    waypoints: buildMarathonStageWaypoints({ seed: 5189, targetKm: 12.5, climbProfile: 'savanna', hairpinRate: 0.22, sBendRate: 0.38, crestAmp: 4.5, maxClimb: 46 }),
+  },
+  {
+    id: 'japan',
+    name: 'Rally Japan — Mount Fuji Touge',
+    country: '🇯🇵 JAPAN',
+    surface: 'wet_tarmac',
+    surfaceLabel: 'VÅT ASFALT',
+    difficulty: 'Expert',
+    roadHalfW: 4.05,
+    description: 'Dimhöljd ~11.8 km japansk bergstouge genom tät cypresstunnel med tätast möjliga hårnålar och blöt asfalt!',
+    medals: { gold: 575, silver: 668, bronze: 790 },
+    prizes: { finish: 19000, bronze: 15000, silver: 32000, gold: 64000 },
+    biome: {
+      skyTop: 0x1c314e, skyMid: 0x56718f, skyHor: 0xaab9c7, fog: 0x8094a8,
+      treeColor: 0x163826, trunkColor: 0x3f2e22, terrainRGB: [0.19, 0.33, 0.20], rockColor: 0x525866,
+      treeStyle: 'cypress', weather: 'rain',
+      lighting: { sunColor: 0xdbeafe, sunIntensity: 1.45, sunPos: [-58, 34, 48], hemiSky: 0x9cb4cc, hemiGround: 0x1e2c22, fogDensity: 0.00125, headlightsOn: true },
+    },
+    waypoints: buildMarathonStageWaypoints({ seed: 6251, targetKm: 11.8, climbProfile: 'touge', hairpinRate: 0.38, sBendRate: 0.36, crestAmp: 3.6, maxClimb: 128 }),
+  },
+  {
+    id: 'argentina',
+    name: 'Rally Argentina — El Cóndor Canyon',
+    country: '🇦🇷 ARGENTINA',
+    surface: 'gravel',
+    surfaceLabel: 'KANJON-GRUS',
+    difficulty: 'Expert',
+    roadHalfW: 4.25,
+    description: 'Höghöjdssträcka (~12.4 km) i Anderna med trånga klippkanjoner, svepande krön och dramatiska hårnålskombinationer.',
+    medals: { gold: 595, silver: 690, bronze: 815 },
+    prizes: { finish: 20000, bronze: 16000, silver: 34000, gold: 68000 },
+    biome: {
+      skyTop: 0x16428c, skyMid: 0x679fd4, skyHor: 0xf2dfc4, fog: 0xd2c4ae,
+      treeColor: 0x35482b, trunkColor: 0x594232, terrainRGB: [0.48, 0.41, 0.31], rockColor: 0x8a7968,
+      treeStyle: 'canyon', weather: 'clear',
+      lighting: { sunColor: 0xffe8bf, sunIntensity: 2.55, sunPos: [-64, 56, -32], hemiSky: 0xf7e7cf, hemiGround: 0x524535, fogDensity: 0.00062, headlightsOn: false },
+    },
+    waypoints: buildMarathonStageWaypoints({ seed: 7319, targetKm: 12.4, climbProfile: 'canyon', hairpinRate: 0.28, sBendRate: 0.36, crestAmp: 5.8, maxClimb: 118 }),
+  },
+  {
+    id: 'newzealand',
+    name: 'Rally New Zealand — Whaanga Coast',
+    country: '🇳🇿 NYA ZEELAND',
+    surface: 'gravel',
+    surfaceLabel: 'KUST-GRUS',
+    difficulty: 'Medel',
+    roadHalfW: 4.30,
+    description: 'Världens kanske bästa rallyväg (~12.3 km): oändliga doserade S-kurvor genom tät regnskog och ormbunkskorridorer.',
+    medals: { gold: 570, silver: 660, bronze: 785 },
+    prizes: { finish: 17000, bronze: 13000, silver: 28000, gold: 56000 },
+    biome: {
+      skyTop: 0x17568a, skyMid: 0x6ab4d8, skyHor: 0xd3ebf5, fog: 0xa4cad9,
+      treeColor: 0x194828, trunkColor: 0x463626, terrainRGB: [0.20, 0.40, 0.19], rockColor: 0x64748b,
+      treeStyle: 'rainforest', weather: 'mist',
+      lighting: { sunColor: 0xfff3d6, sunIntensity: 2.25, sunPos: [72, 46, -45], hemiSky: 0xcbe9f5, hemiGround: 0x244225, fogDensity: 0.00078, headlightsOn: false },
+    },
+    waypoints: buildMarathonStageWaypoints({ seed: 8429, targetKm: 12.3, climbProfile: 'coastal', hairpinRate: 0.22, sBendRate: 0.44, crestAmp: 5.0, maxClimb: 76 }),
   },
 ];
 
@@ -193,6 +364,22 @@ export const CARS = [
     livery: { primary: 0x8bb0e8, secondary: 0x161b24, accent: 0xef4444 },
     desc: 'Fabriksbyggd WRC-värsting i Hyundai/WRC-livery med maximalt downforce & 36 mm GRE-motor.',
   },
+  {
+    id: 'quattro_s1',
+    name: 'Audi Sport quattro S1 E2',
+    classLabel: 'Group B Legend',
+    bodyStyle: 'groupb_s1',
+    price: 185000,
+    mass: 1090,
+    aeroCl: 1.24,
+    aeroCd: 0.46,
+    brakeMult: 1.12,
+    suspMult: 1.14,
+    finalDrive: 4.22,
+    defaultEngine: 'eng_audi_i5',
+    livery: { primary: 0xf8fafc, secondary: 0xfacc15, accent: 0xdc2626 },
+    desc: '1985 års ikoniska Group B-monster! 1090 kg, enorm snöplogsfront & bakvinge samt vrålande 2.1L rak 5-cylindrig turbo (~530+ hk)!',
+  },
 ];
 
 // Real Heywood thermodynamic engine swaps!
@@ -238,6 +425,13 @@ export const ENGINES = [
     price: 118000,
     spec: { bore: 0.083, stroke: 0.0738, rc: 12.8, restrictorDiameter: 0.044, boostScale: 1.15, turbArea: 6.8e-4, redlineRpm: 8400, revLimitRpm: 8800 },
     desc: 'Obegränsat monster med 44 mm insug & 8800 rpm (~460+ hk!). Kräver 108 RON mot knack!',
+  },
+  {
+    id: 'eng_audi_i5',
+    name: '2.1L Audi S1 E2 5-Cyl Group B',
+    price: 138000,
+    spec: { cylinders: 5, bore: 0.0795, stroke: 0.0864, rc: 8.6, restrictorDiameter: 0.046, boostScale: 1.25, turbArea: 7.5e-4, redlineRpm: 8000, revLimitRpm: 8400 },
+    desc: 'Äkta 2144 cc rak 5-cylindrig 20V Group B-turbo med klassiskt 5-cyl-vrål, massivt laddtryck och ~530+ hk!',
   },
 ];
 
@@ -297,10 +491,10 @@ export const DIVISIONS = [
     color: '#22c55e',
     unlockPoints: 0,
     aiPace: 0.74,
-    cupStages: ['finland', 'sweden', 'montecarlo'],
+    cupStages: ['finland', 'newzealand', 'sweden'],
     cupPrize: 25000,
     unlockReqDesc: 'Öppen från start',
-    desc: 'Instegsdivisionen! Kör 3-lopps cup mot Rookie-förare och sluta Topp 3 för att låsa upp Division 2.',
+    desc: 'Instegsdivisionen! Kör 3-sträckors rallymästerskap mot klockan & ditt eget spöke för att låsa upp Division 2.',
   },
   {
     id: 'div2',
@@ -311,10 +505,10 @@ export const DIVISIONS = [
     color: '#00d4ff',
     unlockPoints: 30,
     aiPace: 0.88,
-    cupStages: ['sweden', 'montecarlo', 'acropolis'],
+    cupStages: ['kenya', 'montecarlo', 'acropolis'],
     cupPrize: 55000,
     unlockReqDesc: 'Kräver 30 mästerskapspoäng eller pallplats i Div 3',
-    desc: 'Snabbare motstånd i Rally3/Rally2-tempo. Uppgradera toppfart, grepp & bromsar för att nå Pro!',
+    desc: 'Världsrally i Rally3/Rally2-tempo: Kenya, Monte-Carlo & Grekland. Uppgradera bilen och slå sträcktiderna!',
   },
   {
     id: 'div1',
@@ -325,10 +519,10 @@ export const DIVISIONS = [
     color: '#ff5a1f',
     unlockPoints: 75,
     aiPace: 1.02,
-    cupStages: ['finland', 'montecarlo', 'acropolis'],
+    cupStages: ['japan', 'argentina', 'finland'],
     cupPrize: 120000,
     unlockReqDesc: 'Kräver 75 mästerskapspoäng eller pallplats i Div 2',
-    desc: 'Elitdivisionen mot fabriksförare i WRC-tempo! Vinn cupen för att bli WRC-mästare.',
+    desc: 'Elitdivisionen i WRC-tempo! Bemästra Mount Fuji Touge, Anderna och Ouninpohja mot klockan & ditt PB-spöke.',
   },
 ];
 
@@ -371,7 +565,80 @@ export const SIMPLE_UPGRADES = [
   },
 ];
 
-const SAVE_KEY = 'wrc_heywood_career_v3';
+export const PROMO_CODES = Object.freeze({
+  HEYWOOD: { money: 100000, repeatable: false, label: 'Heywood Ingenjörsbonus (+€ 100 000)' },
+  GROUPB: { money: 350000, repeatable: false, label: 'Group B Legendar-budget (+€ 350 000)' },
+  TURBO50: { money: 50000, repeatable: true, label: 'Snabb trim-boost (+€ 50 000)' },
+  WRCMASTER: { money: 1000000, unlockDivisions: true, repeatable: false, label: 'WRC Master (+€ 1 000 000 & alla divisioner!)' },
+  FULLGARAGE: { money: 500000, unlockAll: true, unlockDivisions: true, repeatable: false, label: 'Fullt Garage (alla bilar, motorer, delar + € 500 000!)' },
+});
+
+const SAVE_KEY = 'wrc_heywood_career_v4';
+const GHOST_STORAGE_PREFIX = 'wrc_ghost_pb_v1_';
+
+/**
+ * Compact PB Ghost Replay persistence (per stage in localStorage, zero DOM dependency).
+ * First time driving a stage -> loadStageGhost returns null (no ghost car on track!).
+ * Only overwrites an existing ghost when the new run is strictly faster (new personal best).
+ */
+export function loadStageGhost(stageId) {
+  try {
+    if (typeof localStorage === 'undefined' || !stageId) return null;
+    const raw = localStorage.getItem(`${GHOST_STORAGE_PREFIX}${stageId}`);
+    if (!raw) return null;
+    const data = JSON.parse(raw);
+    if (!data || !Number.isFinite(data.timeSec) || !Array.isArray(data.samples) || data.samples.length < 14) {
+      return null;
+    }
+    return data;
+  } catch (_) {
+    return null;
+  }
+}
+
+export function hasStageGhost(stageId) {
+  return loadStageGhost(stageId) !== null;
+}
+
+export function saveStageGhost(stageId, timeSec, flatSamples, carName = '') {
+  if (!stageId || !Number.isFinite(timeSec) || timeSec <= 0 || !Array.isArray(flatSamples) || flatSamples.length < 14) {
+    return { saved: false, reason: 'invalid' };
+  }
+  const existing = loadStageGhost(stageId);
+  if (existing && Number.isFinite(existing.timeSec) && timeSec >= existing.timeSec) {
+    return { saved: false, reason: 'slower_than_pb', bestTime: existing.timeSec };
+  }
+  // Quantize samples [t, x, y, z, yaw, pitch, roll] for compact storage (~55-75 KB for a 10-min run)
+  const quantized = new Array(flatSamples.length);
+  for (let i = 0; i < flatSamples.length; i += 7) {
+    quantized[i] = Math.round(flatSamples[i] * 100) / 100;
+    quantized[i + 1] = Math.round(flatSamples[i + 1] * 100) / 100;
+    quantized[i + 2] = Math.round(flatSamples[i + 2] * 100) / 100;
+    quantized[i + 3] = Math.round(flatSamples[i + 3] * 100) / 100;
+    quantized[i + 4] = Math.round(flatSamples[i + 4] * 1000) / 1000;
+    quantized[i + 5] = Math.round(flatSamples[i + 5] * 1000) / 1000;
+    quantized[i + 6] = Math.round(flatSamples[i + 6] * 1000) / 1000;
+  }
+  const payload = { stageId, timeSec: Number(timeSec.toFixed(3)), carName, stride: 7, samples: quantized };
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(`${GHOST_STORAGE_PREFIX}${stageId}`, JSON.stringify(payload));
+    }
+    return { saved: true, bestTime: payload.timeSec, ghost: payload };
+  } catch (_) {
+    return { saved: false, reason: 'quota' };
+  }
+}
+
+export function clearStageGhost(stageId) {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    if (stageId) localStorage.removeItem(`${GHOST_STORAGE_PREFIX}${stageId}`);
+    else {
+      for (const st of STAGES) localStorage.removeItem(`${GHOST_STORAGE_PREFIX}${st.id}`);
+    }
+  } catch (_) { /* ignore */ }
+}
 
 export class CareerProfile {
   constructor() {
@@ -403,6 +670,7 @@ export class CareerProfile {
     this.cupTrophies = [];
     this.upgrades = { topSpeed: 0, grip: 0, brakes: 0 };
     this.activeCup = null;
+    this.redeemedCodes = [];
   }
 
   save() {
@@ -424,6 +692,7 @@ export class CareerProfile {
         cupTrophies: this.cupTrophies,
         upgrades: this.upgrades,
         activeCup: this.activeCup,
+        redeemedCodes: this.redeemedCodes,
       }));
     } catch (_) { /* ignore */ }
   }
@@ -457,7 +726,36 @@ export class CareerProfile {
         };
       }
       if (d.activeCup !== undefined) this.activeCup = d.activeCup;
+      if (Array.isArray(d.redeemedCodes)) this.redeemedCodes = d.redeemedCodes;
     } catch (_) { /* ignore */ }
+  }
+
+  /**
+   * Redeems a bonus / cheat code for extra money, divisions, or full garage unlock.
+   */
+  redeemCode(rawCode) {
+    const code = String(rawCode ?? '').trim().toUpperCase();
+    if (!code) return { ok: false, msg: 'Skriv in en kod först!' };
+    const entry = PROMO_CODES[code];
+    if (!entry) return { ok: false, msg: `Okänd kod: "${code}"` };
+    if (!Array.isArray(this.redeemedCodes)) this.redeemedCodes = [];
+    if (!entry.repeatable && this.redeemedCodes.includes(code)) {
+      return { ok: false, msg: `Koden "${code}" är redan använd! (Tips: TURBO50 kan användas flera gånger)` };
+    }
+    if (entry.money) this.money += entry.money;
+    if (entry.unlockDivisions) {
+      for (const d of DIVISIONS) {
+        if (!this.unlockedDivisions.includes(d.id)) this.unlockedDivisions.push(d.id);
+      }
+    }
+    if (entry.unlockAll) {
+      for (const c of CARS) if (!this.ownedCars.includes(c.id)) this.ownedCars.push(c.id);
+      for (const e of ENGINES) if (!this.ownedEngines.includes(e.id)) this.ownedEngines.push(e.id);
+      for (const p of UPGRADE_PARTS) if (!this.ownedParts.includes(p.id)) this.ownedParts.push(p.id);
+    }
+    if (!this.redeemedCodes.includes(code)) this.redeemedCodes.push(code);
+    this.save();
+    return { ok: true, code, msg: `Kod inlöst: ${entry.label}`, moneyAdded: entry.money ?? 0, unlockedAll: Boolean(entry.unlockAll) };
   }
 
   getCar() { return CARS.find((c) => c.id === this.equippedCar) ?? CARS[0]; }

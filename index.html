@@ -95,6 +95,11 @@
     .pn-hazard.show { display: flex; }
     .pn-dist-pill { background: rgba(248,250,252,0.94); color: #0b0e14; font-family: var(--mono); font-size: 11px; font-weight: 900; padding: 1px 7px; border-radius: 999px; box-shadow: 0 3px 10px rgba(0,0,0,0.45); line-height: 1.25; }
     .pn-caption { font-family: var(--mono); font-size: 11px; font-weight: 700; color: rgba(248,250,252,0.92); background: rgba(11,14,20,0.52); backdrop-filter: blur(4px); padding: 2px 9px; border-radius: 999px; letter-spacing: .04em; text-shadow: 0 1px 3px rgba(0,0,0,0.8); }
+    .hud-sector-pop { position: absolute; top: 112px; left: 50%; transform: translateX(-50%) translateY(-8px) scale(0.96); opacity: 0; pointer-events: none; z-index: 5; font-family: var(--mono); font-size: 13px; font-weight: 900; letter-spacing: .04em; padding: 6px 14px; border-radius: 999px; background: rgba(10,14,22,0.84); backdrop-filter: blur(8px); border: 1px solid rgba(255,255,255,0.2); box-shadow: 0 10px 26px rgba(0,0,0,0.55); white-space: nowrap; transition: opacity .22s ease, transform .22s ease; }
+    .hud-sector-pop.show { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); }
+    .hud-sector-pop.fast { color: var(--green); border-color: rgba(34,197,94,0.65); background: rgba(10,22,16,0.88); box-shadow: 0 10px 28px rgba(34,197,94,0.22); }
+    .hud-sector-pop.slow { color: var(--amber); border-color: rgba(239,68,68,0.65); background: rgba(24,12,14,0.88); box-shadow: 0 10px 28px rgba(239,68,68,0.20); }
+    .hud-sector-pop.neutral { color: #f8fafc; border-color: rgba(0,212,255,0.5); }
 
     /* WRC 9 Top-Right Timer + Minimap + Quick Pills */
     .hud-top-right { position: absolute; top: 0; right: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 6px; pointer-events: none; z-index: 4; }
@@ -288,9 +293,9 @@
     <div id="stage-canvas-wrap">
       <div id="start-menu-overlay" class="start-menu-overlay show">
         <div class="sm-panel">
-          <div class="sm-kicker">FIA WRC // HEYWOOD 0D ENGINE EDITION</div>
-          <div class="sm-title">WRC RALLY CHAMPIONSHIP</div>
-          <p class="sm-sub">Tävla genom Division 3 → Division 1 mot 7 AI-förare på 3.5–3.9 km skogs-, vinter- och bergssträckor, eller trimma motorn i vår Heywood-dyno.</p>
+          <div class="sm-kicker">FIA WRC // HEYWOOD 0D WORLD RALLY</div>
+          <div class="sm-title">WRC WORLD MARATHON</div>
+          <p class="sm-sub">Kör 8 kurviga ~12 km världssträckor (~10 min per bana) genom täta skogar och bergspass mot klockan och ditt eget PB-spöke — helt utan AI-bilar i vägen!</p>
           <div class="sm-status-bar">
             <span id="sm-div-label" style="color:var(--green);font-weight:800;">DIV 3 · ROOKIE</span>
             <span>·</span>
@@ -300,8 +305,8 @@
           </div>
           <div id="sm-div-pills" class="sm-div-pills"></div>
           <div class="sm-actions">
-            <button id="sm-btn-play-cup" class="sm-btn-hero"><span>▶ STARTA DIVISIONS-CUP</span><span id="sm-cup-hint" style="font-size:11px;opacity:.85;">3 LOPP · 8 BILAR</span></button>
-            <button id="sm-btn-stages" class="sm-btn-sec"><span>🏆 Välj Divisioner &amp; Banor</span><span style="color:var(--muted);">4 sträckor →</span></button>
+            <button id="sm-btn-play-cup" class="sm-btn-hero"><span>▶ STARTA DIVISIONS-CUP</span><span id="sm-cup-hint" style="font-size:11px;opacity:.85;">3 STRÄCKOR · PB-SPÖKE</span></button>
+            <button id="sm-btn-stages" class="sm-btn-sec"><span>🌍 Välj Världsbanor &amp; Divisioner</span><span style="color:var(--muted);">8 länder · ~10 min →</span></button>
             <button id="sm-btn-garage" class="sm-btn-sec"><span>🚗 Garage, Bilar &amp; Uppgraderingar</span><span style="color:var(--cyan);">Fart / Grepp / Broms →</span></button>
             <button id="sm-btn-dyno" class="sm-btn-sec"><span>🔧 Service Park: Dyno &amp; ECU</span><span style="color:var(--orange);">Heywood 0D →</span></button>
           </div>
@@ -318,11 +323,11 @@
           <span id="hud-prog-dot" class="wrc-prog-dot"></span>
         </div>
 
-        <!-- Top-Left: Live Race Position (P2/8), Cup/Lap Counter & Division Badge -->
+        <!-- Top-Left: Live PB Ghost Delta, Stage Sector/Cup & Division Badge -->
         <div class="hud-pos-card">
-          <span id="hud-pos" class="hud-pos-big">P1/8</span>
+          <span id="hud-pos" class="hud-pos-big" style="font-size:18px;">👻 --.-s</span>
           <div class="hud-pos-meta">
-            <span id="hud-lap" class="hud-pos-lap">LOPP 1/3</span>
+            <span id="hud-lap" class="hud-pos-lap">SEKTOR 1/3</span>
             <span id="hud-div-badge">DIV 3 · ROOKIE</span>
           </div>
         </div>
@@ -345,6 +350,7 @@
           </div>
           <div id="pn-text" class="pn-caption">RAK 120</div>
         </div>
+        <div id="hud-sector-pop" class="hud-sector-pop" aria-live="polite"></div>
 
         <!-- Top-Right: Minimalist WRC 9 Timer + Minimap + Quick Pills -->
         <div class="hud-top-right">
@@ -387,6 +393,16 @@
                 <option value="gravel" selected>GRUS</option>
                 <option value="snow">SNÖ &amp; IS</option>
                 <option value="tarmac">ASFALT</option>
+                <option value="mud">LERA &amp; SAVANN</option>
+                <option value="wet_tarmac">VÅT ASFALT</option>
+              </select>
+            </div>
+            <div class="hud-pop-row">
+              <span>Kartläsare timing</span>
+              <select id="hud-pn-timing" class="hud-sel" title="Kartläsare timing">
+                <option value="early">Tidig</option>
+                <option value="normal" selected>Normal</option>
+                <option value="late">Sen</option>
               </select>
             </div>
             <div class="hud-pop-row">
@@ -395,6 +411,10 @@
                 <button id="hud-shift" class="hud-btn on">AUTO</button>
                 <button id="hud-als" class="hud-btn">ALS AV</button>
               </div>
+            </div>
+            <div class="hud-pop-row">
+              <span>Strålkastare</span>
+              <button id="hud-lights" class="hud-btn" title="Strålkastare">LJUS AUTO</button>
             </div>
             <div class="hud-pop-row">
               <span>Mittdiff Bias</span>
@@ -461,6 +481,7 @@
     const career = new CareerProfile();
     const appliedInit = career.applyToSimulation(ecu, chassis);
     const $ = (id) => document.getElementById(id);
+    $('topbar-wallet').textContent = `€ ${Math.round(career.money).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ')}`;
 
     const dyno = new DynoUI(ecu, {
       rpmSlider: $('ctrl-rpm'), rpmValue: $('val-rpm'),
@@ -497,6 +518,14 @@
       const m = Math.floor(sec / 60);
       const s = Math.floor(sec % 60);
       return `${String(m).padStart(2, '0')}'${String(s).padStart(2, '0')}"`;
+    };
+    const fmtWrcTenth = (sec) => {
+      if (!Number.isFinite(sec) || sec < 0) return "--'--\"-";
+      const totalTenths = Math.round(sec * 10);
+      const m = Math.floor(totalTenths / 600);
+      const s = Math.floor((totalTenths % 600) / 10);
+      const t = totalTenths % 10;
+      return `${String(m).padStart(2, '0')}'${String(s).padStart(2, '0')}"${t}`;
     };
     const ARROW_SVGS = {
       straight: '<svg class="pn-arrow-svg" viewBox="0 0 32 32" fill="none"><path d="M16 27V7M16 7l-7 7M16 7l7 7" stroke="currentColor" stroke-width="3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
@@ -633,8 +662,13 @@
       if (!ctx) return;
       const cx = 77, cy = 77;
       const eng = tel.engine || {};
-      const rpm = clampNum(tel.rpm ?? 0, 0, 8500);
-      const rpmFrac = clampNum(rpm / 8000, 0, 1.03);
+      const redlineRpm = tel.redlineRpm ?? 7800;
+      const maxDialRpm = redlineRpm > 8000 ? 9000 : (redlineRpm < 7200 ? 7000 : 8000);
+      const maxDigit = maxDialRpm / 1000;
+      const rpm = clampNum(tel.rpm ?? 0, 0, maxDialRpm + 400);
+      const rpmFrac = clampNum(rpm / maxDialRpm, 0, 1.03);
+      const redFrac = clampNum(redlineRpm / maxDialRpm, 0.5, 0.98);
+      const shiftActive = rpm >= redlineRpm - 250;
       const startAng = 0.75 * Math.PI;          // 135 deg (bottom-left)
       const totalSweep = 1.38 * Math.PI;        // 248 deg clockwise -> ~23 deg (4 o'clock)
       const endAng = startAng + totalSweep;
@@ -650,32 +684,48 @@
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
       ctx.stroke();
 
-      // Base RPM track & Redline zone (7-8)
+      // Pulsing shift-light ring near redline
+      if (shiftActive) {
+        const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.03);
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(cx, cy, 71, 0, Math.PI * 2);
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = `rgba(239, 68, 68, ${(0.4 + 0.6 * pulse).toFixed(2)})`;
+        ctx.shadowColor = '#ef4444';
+        ctx.shadowBlur = 10 * pulse;
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Base RPM track & dynamic Redline zone
       const rTrack = 61;
       ctx.lineCap = 'butt';
       ctx.lineWidth = 7;
       ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
       ctx.beginPath(); ctx.arc(cx, cy, rTrack, startAng, endAng); ctx.stroke();
 
-      const redStart = startAng + totalSweep * (7 / 8);
-      ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
+      const redStart = startAng + totalSweep * redFrac;
+      ctx.strokeStyle = shiftActive ? 'rgba(239, 68, 68, 0.82)' : 'rgba(239, 68, 68, 0.55)';
       ctx.beginPath(); ctx.arc(cx, cy, rTrack, redStart, endAng); ctx.stroke();
 
       // Active filled RPM arc
       if (rpmFrac > 0.005) {
         const activeEnd = startAng + totalSweep * rpmFrac;
-        ctx.strokeStyle = rpm > 7200 ? '#ef4444' : (rpm > 6600 ? '#ff5a1f' : '#ffffff');
+        ctx.strokeStyle = rpm >= redlineRpm ? '#ef4444' : (rpm >= redlineRpm - 600 ? '#ff5a1f' : '#ffffff');
         ctx.beginPath(); ctx.arc(cx, cy, rTrack, startAng, activeEnd); ctx.stroke();
       }
 
-      // Tick marks & numbers 0..8
+      // Tick marks & numbers 0..maxDigit
+      const totalTicks = maxDigit * 2;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      for (let i = 0; i <= 16; i++) {
-        const f = i / 16;
+      for (let i = 0; i <= totalTicks; i++) {
+        const f = i / totalTicks;
         const a = startAng + f * totalSweep;
+        const tickRpm = f * maxDialRpm;
         const isMajor = i % 2 === 0;
-        const isRed = i >= 14;
+        const isRed = tickRpm >= redlineRpm;
         const rIn = isMajor ? 53 : 55.5;
         const rOut = 65;
         ctx.strokeStyle = isRed ? '#ef4444' : (isMajor ? 'rgba(255,255,255,0.88)' : 'rgba(255,255,255,0.4)');
@@ -694,7 +744,7 @@
       }
 
       // Huge bold italic white Gear digit in center
-      ctx.fillStyle = rpm > 7400 ? '#ff5a1f' : '#ffffff';
+      ctx.fillStyle = shiftActive ? '#ff5a1f' : '#ffffff';
       ctx.font = 'italic 900 48px system-ui, -apple-system, sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
@@ -745,8 +795,10 @@
     const updateSurfBadge = (surf) => {
       const b = $('hud-surf-badge');
       $('hud-surface').value = surf;
-      b.textContent = surf === 'tarmac' ? 'ASFALT' : (surf === 'snow' ? 'SNÖ & IS' : 'GRUS');
-      b.className = `badge ${surf === 'tarmac' ? 'b-info' : (surf === 'snow' ? 'b-ok' : 'b-warn')}`;
+      const lblMap = { tarmac: 'ASFALT', snow: 'SNÖ & IS', mud: 'LERA & SAVANN', wet_tarmac: 'VÅT ASFALT', gravel: 'GRUS' };
+      const clsMap = { tarmac: 'b-info', snow: 'b-ok', mud: 'b-crit', wet_tarmac: 'b-info', gravel: 'b-warn' };
+      b.textContent = lblMap[surf] || 'GRUS';
+      b.className = `badge ${clsMap[surf] || 'b-warn'}`;
     };
 
     const minimapEl = $('hud-minimap');
@@ -757,7 +809,7 @@
     const initStage = career.getStage();
     let currentStageDef = initStage;
     const world3d = new World3D($('stage-canvas-wrap'), chassis, audio, {
-      onFrame({ tel, pacenote, stageTime, progress = 0, distM, totalDistM, cameraName, finished, splitDelta, medalPaceDelta, bestTime, gamepadConnected, countdown, throttleIn, brakeIn, position, totalRacers }) {
+      onFrame({ tel, pacenote, stageTime, progress = 0, distM, totalDistM, cameraName, finished, splitDelta, medalPaceDelta, bestTime, gamepadConnected, countdown, throttleIn, brakeIn, hasGhost, ghostDeltaSec, sectorPopup }) {
         if (world3d.menuMode) return;
         const eng = tel.engine || {};
         const effectiveBest = Number.isFinite(bestTime) ? bestTime : career.records[currentStageDef?.id]?.bestTime;
@@ -765,22 +817,32 @@
         $('hud-prog-dot').style.bottom = pctStr;
         $('hud-prog-fill').style.height = pctStr;
         const remM = Math.max(0, Math.round((totalDistM ?? 0) - (distM ?? 0)));
-        $('hud-rem-dist').textContent = finished ? 'MÅL!' : `${remM} m`;
+        $('hud-rem-dist').textContent = finished ? 'MÅL!' : (remM >= 1000 ? `${(remM / 1000).toFixed(2)} km` : `${remM} m`);
 
-        const posNum = position ?? 1;
-        const totNum = totalRacers ?? 8;
         const posEl = $('hud-pos');
-        posEl.textContent = `P${posNum}/${totNum}`;
-        posEl.classList.toggle('podium', posNum <= 3);
+        if (hasGhost && Number.isFinite(ghostDeltaSec)) {
+          const sign = ghostDeltaSec <= 0 ? '' : '+';
+          posEl.textContent = `👻 ${sign}${ghostDeltaSec.toFixed(1)}s`;
+          posEl.style.color = ghostDeltaSec <= 0 ? 'var(--green)' : 'var(--red)';
+          posEl.classList.remove('podium');
+        } else if (hasGhost) {
+          posEl.textContent = '👻 SPÖKE';
+          posEl.style.color = 'var(--cyan)';
+          posEl.classList.remove('podium');
+        } else {
+          posEl.textContent = 'NY STRÄCKA';
+          posEl.style.color = 'var(--amber)';
+          posEl.classList.remove('podium');
+        }
         const cup = career.activeCup;
         if (careerUI?.inCupMode && cup && !cup.finished) {
-          $('hud-lap').textContent = `LOPP ${Math.min(cup.roundIdx + 1, cup.totalRounds)}/${cup.totalRounds}`;
+          $('hud-lap').textContent = `ETAPP ${Math.min(cup.roundIdx + 1, cup.totalRounds)}/${cup.totalRounds}`;
           const div = career.getDivision(cup.divId);
           $('hud-div-badge').textContent = div.shortName;
           $('hud-div-badge').style.color = div.color;
         } else {
           const sector = progress < 0.33 ? 1 : (progress < 0.66 ? 2 : 3);
-          $('hud-lap').textContent = `VARV ${sector}/3`;
+          $('hud-lap').textContent = `SEKTOR ${sector}/3`;
           const div = career.getDivision();
           $('hud-div-badge').textContent = div.shortName;
           $('hud-div-badge').style.color = div.color;
@@ -880,6 +942,17 @@
           pnNextTile.style.display = 'none';
         }
 
+        const sectorEl = $('hud-sector-pop');
+        if (sectorPopup && Number.isFinite(sectorPopup.timeSec)) {
+          const hasDelta = Number.isFinite(sectorPopup.deltaSec);
+          const sign = hasDelta && sectorPopup.deltaSec > 0 ? '+' : '';
+          const deltaTxt = hasDelta ? ` (${sign}${sectorPopup.deltaSec.toFixed(1)}s)` : '';
+          sectorEl.textContent = `📍 ${sectorPopup.km ?? 2} KM · ${fmtWrcTenth(sectorPopup.timeSec)}${deltaTxt}`;
+          sectorEl.className = `hud-sector-pop show ${hasDelta ? (sectorPopup.deltaSec <= 0 ? 'fast' : 'slow') : 'neutral'}`;
+        } else {
+          sectorEl.classList.remove('show');
+        }
+
         const thrVal = Number.isFinite(throttleIn) ? throttleIn : ((world3d._keys?.has('KeyW') || world3d._keys?.has('ArrowUp')) ? 1 : (world3d._gpState?.throttle ?? 0));
         const brkVal = Number.isFinite(brakeIn) ? brakeIn : ((world3d._keys?.has('KeyS') || world3d._keys?.has('ArrowDown') || world3d._keys?.has('Space')) ? 1 : (world3d._gpState?.brake ?? 0));
 
@@ -894,7 +967,7 @@
 
         $('warn-knock').classList.toggle('show', Boolean(eng.knockOccurred));
         $('warn-egt').classList.toggle('show', (eng.egtC ?? 0) > 1000);
-        const dmg = Math.round((eng.thermalDamage ?? 0) * 100);
+        const dmg = Math.round(Math.max(eng.thermalDamage ?? 0, eng.knockDamage ?? 0, tel.chassisDamage ?? 0) * 100);
         $('warn-dmg').textContent = `SKADA ${dmg}%`;
         $('warn-dmg').classList.toggle('show', dmg > 0);
         $('warn-choke').classList.toggle('show', Boolean(eng.choked));
@@ -908,8 +981,15 @@
     }, initStage, career.records[initStage.id]);
     world3d.setBestRecord?.(career.records[initStage.id]);
     world3d.applyCarLivery(appliedInit.car.livery);
+    world3d.applyCarStyle?.(appliedInit.car.bodyStyle || 'rally1');
     $('hud-stage-name').textContent = initStage.country;
     updateSurfBadge(initStage.surface);
+    const syncStageInitHud = () => {
+      const dist = world3d.totalDistM ?? 0;
+      if (dist > 0) $('hud-rem-dist').textContent = dist >= 1000 ? `${(dist / 1000).toFixed(2)} km` : `${Math.round(dist)} m`;
+      $('hud-sector-pop').classList.remove('show');
+    };
+    syncStageInitHud();
 
     const settingsPop = $('hud-settings-pop');
     const settingsBtn = $('hud-settings-btn');
@@ -949,8 +1029,8 @@
       $('sm-pts-label').textContent = `${career.careerPoints} POÄNG · 🏆 ${career.cupTrophies.length}`;
       const ongoing = career.activeCup && !career.activeCup.finished && career.activeCup.divId === div.id;
       $('sm-cup-hint').textContent = ongoing
-        ? `FORTSÄTT LOPP ${career.activeCup.roundIdx + 1}/${career.activeCup.totalRounds}`
-        : `${div.cupStages.length} LOPP · 8 BILAR`;
+        ? `FORTSÄTT ETAPP ${career.activeCup.roundIdx + 1}/${career.activeCup.totalRounds}`
+        : `${div.cupStages.length} STRÄCKOR · PB-SPÖKE`;
       const pillsEl = $('sm-div-pills');
       pillsEl.innerHTML = DIVISIONS.map((d) => {
         const unlocked = career.isDivisionUnlocked(d.id);
@@ -1003,16 +1083,19 @@
     };
     modeButtons.forEach((btn) => btn.addEventListener('click', () => { audio.playUiClick(); switchView(btn.dataset.view); }));
 
-    const launchStageWithRivals = (stageDef, divId = career.selectedDivisionId) => {
+    const launchStageWithGhost = (stageDef) => {
       currentStageDef = stageDef;
       careerUI.hideFinishModal();
-      career.applyToSimulation(ecu, chassis);
-      world3d.applyCarLivery(career.getCar().livery);
+      const appliedRun = career.applyToSimulation(ecu, chassis);
+      world3d.applyCarLivery(appliedRun.car.livery);
+      world3d.applyCarStyle?.(appliedRun.car.bodyStyle || 'rally1');
       world3d.loadStage?.(stageDef, career.records[stageDef.id]);
       world3d.setBestRecord?.(career.records[stageDef.id]);
-      world3d.setRivals?.(career.getRivalsForDivision(divId, stageDef.id));
       $('hud-stage-name').textContent = stageDef.country;
       updateSurfBadge(stageDef.surface);
+      syncStageInitHud();
+      $('hud-lights').classList.remove('on');
+      $('hud-lights').textContent = 'LJUS AUTO';
       switchView('view-drive');
     };
 
@@ -1026,10 +1109,10 @@
       },
       onNavigate: switchView,
       onStartStage(stageDef) {
-        launchStageWithRivals(stageDef, career.selectedDivisionId);
+        launchStageWithGhost(stageDef);
       },
-      onStartCupRace(stageDef, cup) {
-        launchStageWithRivals(stageDef, cup?.divId ?? career.selectedDivisionId);
+      onStartCupRace(stageDef) {
+        launchStageWithGhost(stageDef);
       },
     });
 
@@ -1039,8 +1122,7 @@
     $('sm-btn-dyno').onclick = () => { audio.playUiClick(); switchView('view-dyno'); };
     $('hud-menu-btn').onclick = (e) => { audio.playUiClick(); switchView('view-menu'); e.target.blur(); };
 
-    // Start directly on the live 3D Showcase Start Menu with orbiting camera & AI rivals staged!
-    world3d.setRivals?.(career.getRivalsForDivision(career.selectedDivisionId, initStage.id));
+    // Start directly on the live 3D Showcase Start Menu with orbiting camera (zero AI opponents!)
     switchView('view-menu');
 
     $('hud-cam-1p').onclick = (e) => { world3d.setCamera('COCKPIT'); e.target.blur(); };
@@ -1049,6 +1131,14 @@
     $('hud-cam-bumper').onclick = (e) => { world3d.setCamera('BUMPER'); e.target.blur(); };
     $('hud-cam').onclick = (e) => { $('hud-cam').textContent = `KAM: ${world3d.cycleCamera()}`; e.target.blur(); };
     $('hud-surface').onchange = (e) => { world3d.setSurface(e.target.value); updateSurfBadge(e.target.value); e.target.blur(); };
+    $('hud-pn-timing').onchange = (e) => { world3d.setPacenoteTiming?.(e.target.value); e.target.blur(); };
+    $('hud-lights').onclick = (e) => {
+      const on = world3d.toggleHeadlights?.();
+      const isOn = typeof on === 'boolean' ? on : !$('hud-lights').classList.contains('on');
+      $('hud-lights').classList.toggle('on', isOn);
+      $('hud-lights').textContent = isOn ? 'LJUS PÅ' : 'LJUS AV';
+      e.target.blur();
+    };
     $('hud-shift').onclick = (e) => {
       chassis.autoShift = !chassis.autoShift;
       $('hud-shift').classList.toggle('on', chassis.autoShift);
